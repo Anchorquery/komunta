@@ -1,6 +1,6 @@
-# Komunta 0.2.9
+# Komunta 0.2.14
 
-Compilación local de Windows x86_64 preparada el 28 de noviembre de 2026.
+Compilación local de Windows x86_64 preparada el 28 de noviembre de 2026. Se numera 0.2.14 para quedar por encima de las releases v0.2.10–v0.2.13 de Concat que hay en este repositorio: el actualizador ofrece siempre la versión más alta.
 
 - Al guardar el montaje o crear una versión, el trabajo pasa a `listo`, con proyecto, versión y formatos. Antes podía conservar `planificando` aunque el vídeo ya se hubiera exportado.
 - Se limpian los errores de un intento anterior después de guardar correctamente.
@@ -33,4 +33,4 @@ Compilación local de Windows x86_64 preparada el 28 de noviembre de 2026.
 - El resumen de Exportar («90 clips · 46 títulos») sale en el idioma de la interfaz; antes decía «titles» en inglés.
 - El aviso «subtítulos escritos por la IA» y la etiqueta «IA» solo aparecen cuando el material trae un documento de subtítulos con el que compararlos.
 
-Base del código: `d206aa53`, rama `panel-agente`. Esta entrega se genera localmente; no crea una release ni publica instaladores en GitHub.
+Base del código: rama `panel-agente`, fusionada en `main`. El instalador de Windows se compila en local (perfil quick, sin firma) y se publica en la release v0.2.14 de GitHub con su `manifest.json`; no hay paquetes de macOS, Linux ni Android en esta release.
