@@ -1,5 +1,5 @@
 //! Where the AI providers' keys are kept: the system's own credential
-//! store (Windows' Credential Manager, the macOS keychain), never a file
+//! store (Windows' Credential Manager, the macOS and iOS keychain), never a file
 //! in the clear. A run reads them from there ([`claves`]); the old
 //! engine's `.env` is still looked in, until its keys are brought over.
 //!

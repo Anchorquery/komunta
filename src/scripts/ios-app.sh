@@ -62,9 +62,9 @@ cat > "$app/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Concat</string>
-  <key>CFBundleDisplayName</key><string>Concat</string>
-  <key>CFBundleIdentifier</key><string>app.concat.editor</string>
+  <key>CFBundleName</key><string>Komunta</string>
+  <key>CFBundleDisplayName</key><string>Komunta</string>
+  <key>CFBundleIdentifier</key><string>app.komunta.editor</string>
   <key>CFBundleVersion</key><string>${version}</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleExecutable</key><string>Concat</string>
@@ -98,9 +98,9 @@ cat > "$app/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
-  <key>NSPhotoLibraryUsageDescription</key><string>Concat imports the clips you pick.</string>
-  <key>NSPhotoLibraryAddUsageDescription</key><string>Concat saves your finished videos to Photos.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Concat records voice-over.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Komunta importa los clips que eliges.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>Komunta guarda en Fotos los vídeos que exportas.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Komunta graba la voz en off.</string>
   <key>NSHumanReadableCopyright</key><string>AGPL-3.0-or-later. See THIRD_PARTY_NOTICES.md.</string>
 </dict>
 </plist>
