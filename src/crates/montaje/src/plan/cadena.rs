@@ -60,29 +60,48 @@ pub struct Cadena {
     pub fallos: Vec<String>,
 }
 
+/// The planners `ia.modo` and `ia.respaldo` name, in order: those that
+/// can run here (`puede`) and, among the fallbacks, the APIs with a key.
+/// None for "manual". On a phone, where a command-line planner cannot run,
+/// the chain starts at the first fallback that can.
+fn modos(entorno: &Entorno, puede: impl Fn(&str) -> bool) -> Result<Option<Vec<String>>, Fallo> {
+    let modo = match entorno.config["ia"]["modo"].as_str().unwrap_or("manual") {
+        "api" => "anthropic",
+        otro => otro,
+    };
+    if !MODOS.contains(&modo) {
+        return Err(Fallo::Otro(format!("ia.modo «{modo}» desconocido. Opciones: {}", MODOS.join(", "))));
+    }
+    if modo == "manual" {
+        return Ok(None);
+    }
+    let mut modos: Vec<String> = Vec::new();
+    if puede(modo) {
+        modos.push(modo.to_owned());
+    }
+    for respaldo in entorno.config["ia"]["respaldo"].as_array().into_iter().flatten() {
+        let Some(respaldo) = respaldo.as_str() else { continue };
+        let vale = MODOS.contains(&respaldo) && respaldo != "manual" && puede(respaldo);
+        let con_clave = !CON_CLAVE.contains(&respaldo) || entorno.clave(respaldo).is_some();
+        if vale && con_clave && !modos.iter().any(|m| m == respaldo) {
+            modos.push(respaldo.to_owned());
+        }
+    }
+    if modos.is_empty() {
+        return Err(Fallo::Otro(format!(
+            "«{modo}» no se puede usar en este dispositivo y no hay otra IA con clave: guarda una clave de Google, Anthropic u OpenAI en Ajustes."
+        )));
+    }
+    Ok(Some(modos))
+}
+
 impl Cadena {
     /// The planners `ia.modo` and `ia.respaldo` name; None for "manual",
     /// which waits for someone to write `ia/plan.json`.
     pub fn crear(entorno: &Entorno) -> Result<Option<Cadena>, Fallo> {
-        let modo = match entorno.config["ia"]["modo"].as_str().unwrap_or("manual") {
-            "api" => "anthropic",
-            otro => otro,
-        };
-        if !MODOS.contains(&modo) {
-            return Err(Fallo::Otro(format!("ia.modo «{modo}» desconocido. Opciones: {}", MODOS.join(", "))));
-        }
-        if modo == "manual" {
+        let Some(modos) = modos(entorno, crate::ia::disponible)? else {
             return Ok(None);
-        }
-        let mut modos = vec![modo.to_owned()];
-        for respaldo in entorno.config["ia"]["respaldo"].as_array().into_iter().flatten() {
-            let Some(respaldo) = respaldo.as_str() else { continue };
-            let vale = MODOS.contains(&respaldo) && respaldo != "manual";
-            let con_clave = !CON_CLAVE.contains(&respaldo) || entorno.clave(respaldo).is_some();
-            if vale && con_clave && !modos.iter().any(|m| m == respaldo) {
-                modos.push(respaldo.to_owned());
-            }
-        }
+        };
         let conectores = modos.iter().map(|m| conector(m, entorno)).collect();
         Ok(Some(Cadena::new(conectores)))
     }
@@ -191,6 +210,19 @@ mod tests {
         assert_eq!(nombres(&viejo), ["anthropic"]);
         let Err(Fallo::Otro(error)) = Cadena::crear(&entorno(json!({"modo": "otro"}))) else { panic!() };
         assert!(error.starts_with("ia.modo «otro» desconocido. Opciones: manual, claude_code"));
+    }
+
+    #[test]
+    fn on_a_phone_the_command_line_planners_are_skipped_for_an_api_with_a_key() {
+        let telefono = |nombre: &str| !crate::ia::CLIS.contains(&nombre);
+        let mut con_google = entorno(json!({"modo": "claude_code",
+            "respaldo": ["codex", "anthropic", "google"]}));
+        con_google.claves.insert("google".into(), "clave".into());
+        assert_eq!(modos(&con_google, telefono).unwrap().unwrap(), ["google"]);
+
+        let sin_claves = entorno(json!({"modo": "codex", "respaldo": ["gemini_cli", "google"]}));
+        let Err(Fallo::Otro(error)) = modos(&sin_claves, telefono) else { panic!() };
+        assert!(error.contains("guarda una clave"), "{error}");
     }
 
     #[test]

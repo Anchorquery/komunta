@@ -23,6 +23,8 @@ import { RoundButton, ToolItem, ToolStrip } from "controls.slint";
 import { PhoneSheet } from "sheet.slint";
 import { PhoneCanvas } from "canvas.slint";
 import { Sounds, SoundList, VoiceList } from "../workspace/audio-page.slint";
+import { GuionCuerpo } from "../workspace/guion-pane.slint";
+import { AsistenteCuerpo } from "../workspace/asistente-pane.slint";
 
 // The editor as a phone shows it: one screen, held upright, driven by a
 // finger. Shown in place of the title strip and the dock wherever the
@@ -335,11 +337,21 @@ export component PhoneEditor inherits Rectangle {
     callback open-settings();
     /// Back to the launch screen; the window saves on the way.
     callback close-project();
+    /// Komunta: the "Armar montaje" wizard over the project.
+    callback montage-clicked();
+
+    /// Komunta: a sheet Rust puts up, where the desk would show a pane -
+    /// the script when a montage starts, the chat when it asks for a yes.
+    /// Each new `ask-token` shows `ask`.
+    in property <string> ask;
+    in property <int> ask-token;
+    changed ask-token => { root.show(root.ask, false); }
 
     /// Which sheet is up, by name, or empty for none. The names are the
     /// library's pages - "media", "text", "effects", "filters",
-    /// "adjustments", "transitions" - the project's own, and a "clip-" page
-    /// of the inspector for the selected clip.
+    /// "adjustments", "transitions" - the project's own, a "clip-" page
+    /// of the inspector for the selected clip, and Komunta's "guion" and
+    /// "asistente".
     property <string> sheet;
     /// The Audio sheet's shelf: 0 my sounds, 1 voices, 2 styles.
     property <int> audio-shelf;
@@ -395,6 +407,8 @@ export component PhoneEditor inherits Rectangle {
             : name == "clip-enhance" ? I18n.t("common.enhance")
             : name == "clip-layer" ? I18n.t("configPane.filter")
             : name == "clip-mask" ? I18n.t("mask.title")
+            : name == "guion" ? I18n.t("guion.title")
+            : name == "asistente" ? I18n.t("asistente.title")
             : "";
     }
 
@@ -453,6 +467,18 @@ export component PhoneEditor inherits Rectangle {
                     color: Theme.fg-dim;
                     font-size: Theme.fs-xs;
                     horizontal-alignment: center;
+                }
+            }
+
+            // Komunta: the assistant's chat, as on the desk's title strip.
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    glyph: Glyph.chat;
+                    label: I18n.t("asistente.title");
+                    clicked => {
+                        if (root.sheet == "asistente") { root.hide(); } else { root.show("asistente", false); }
+                    }
                 }
             }
 
@@ -837,6 +863,22 @@ export component PhoneEditor inherits Rectangle {
             width: parent.width;
             height: parent.height - 1px;
 
+            // Komunta: the AI montage first, as it is what most projects
+            // start from, and its script beside it.
+            ToolItem {
+                glyph: Glyph.sparkle;
+                label: I18n.t("montaje.build");
+                clicked => {
+                    root.hide();
+                    root.montage-clicked();
+                }
+            }
+            ToolItem {
+                glyph: Glyph.book;
+                label: I18n.t("guion.title");
+                current: root.sheet == "guion";
+                clicked => { root.show("guion", false); }
+            }
             ToolItem {
                 glyph: Glyph.film;
                 label: I18n.t("common.media");
@@ -1099,14 +1141,25 @@ export component PhoneEditor inherits Rectangle {
     // panel bound to the Editor global the way the seats bind it; the
     // library's pages close themselves once something is placed, so what
     // was placed is seen, and the inspector's stay up to be worked in.
-    PhoneSheet {
+    sheet-box := PhoneSheet {
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
         open: root.sheet != "";
         title: root.sheet-title(root.sheet);
+        // The script and the chat are read and written at length: they take
+        // the screen down to the top bar.
+        sheet-height: root.sheet == "guion" || root.sheet == "asistente"
+            ? root.height - root.top-h : root.height * 0.6;
         closed => { root.hide(); }
+
+        // ── Komunta: the montage's script and the assistant ──
+        if root.sheet == "guion": GuionCuerpo { height: sheet-box.body-height; }
+        if root.sheet == "asistente": AsistenteCuerpo {
+            height: sheet-box.body-height;
+            con-agente: true;
+        }
 
         // ── the bin ──
         if root.sheet == "media": VerticalLayout {

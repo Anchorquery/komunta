@@ -792,12 +792,10 @@ component DraftNote inherits Rectangle {
     }
 }
 
-export component GuionPane inherits Pane {
-    in property <int> pane-seat;
-    in property <bool> pane-removable;
-    callback pane-picked(kind: PaneKind);
-    callback pane-removed();
-
+/// The script's body: the montage under way, why one failed, the offer of
+/// one, and the takes. The pane puts it under its header; a phone shows it
+/// in a sheet (phone/editor.slint).
+export component GuionCuerpo inherits VerticalLayout {
     // About how many characters fit across, at the body's size, for Rust
     // to break the takes into lines by.
     changed width => {
@@ -807,21 +805,6 @@ export component GuionPane inherits Pane {
     init => {
         GuionPanel.columns = Math.max(16, Math.floor((self.width - 44px) / 7.2px));
         GuionPanel.resized(GuionPanel.columns);
-    }
-
-    PaneHeader {
-        title: I18n.t("guion.title");
-
-        VerticalLayout {
-            alignment: center;
-            PaneSwitcher {
-                kind: PaneKind.guion;
-                seat: root.pane-seat;
-                removable: root.pane-removable;
-                picked(kind) => { root.pane-picked(kind); }
-                removed => { root.pane-removed(); }
-            }
-        }
     }
 
     // ── a montage under way ──────────────────────────────────────────
@@ -1016,4 +999,28 @@ export component GuionPane inherits Pane {
             }
         }
     }
+}
+
+export component GuionPane inherits Pane {
+    in property <int> pane-seat;
+    in property <bool> pane-removable;
+    callback pane-picked(kind: PaneKind);
+    callback pane-removed();
+
+    PaneHeader {
+        title: I18n.t("guion.title");
+
+        VerticalLayout {
+            alignment: center;
+            PaneSwitcher {
+                kind: PaneKind.guion;
+                seat: root.pane-seat;
+                removable: root.pane-removable;
+                picked(kind) => { root.pane-picked(kind); }
+                removed => { root.pane-removed(); }
+            }
+        }
+    }
+
+    GuionCuerpo { vertical-stretch: 1; }
 }

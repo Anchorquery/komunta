@@ -921,6 +921,11 @@ pub struct Studio {
     /// Where the inspector should go, and a count that changes every time
     /// something is applied from the library; see `Editor.inspector-jump-token`.
     pub inspector_jump: (i32, &'static str, &'static str),
+    /// Komunta: the window is a phone's, which has no dock: a pane Rust
+    /// would put on screen is asked for as a sheet instead, by name, with a
+    /// count that changes every time. See `hoja_en_telefono` and `PhoneEditor.ask`.
+    pub phone: bool,
+    pub hoja_pedida: (i32, &'static str),
     /// Bumped when the library should show its Media page: a file the
     /// editor just made and put in the bin. See `Editor.media-jump-token`.
     pub media_jump: i32,
@@ -2234,6 +2239,8 @@ impl Studio {
             gesture: Gesture::None,
             stage_guides: Vec::new(),
             inspector_jump: (0, "", ""),
+            phone: false,
+            hoja_pedida: (0, ""),
             media_jump: 0,
             audition: None,
             revision: 0,
@@ -8734,10 +8741,26 @@ impl Studio {
     /// The window is a phone's: the lanes keep the playhead at their middle
     /// and glide under it. See `platform::phone` and `TimelinePane::centred`.
     pub fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
         self.lanes.centred = phone;
         self.meters.phone = phone;
         let playhead = self.playhead;
         self.lanes.recentre(playhead);
+    }
+
+    /// Komunta: on a phone, which has no dock, asks for `kind` as a sheet
+    /// and says so; on a desk it does nothing and says no, and the caller
+    /// puts the pane in the dock as it always has.
+    pub fn hoja_en_telefono(&mut self, kind: PaneKind) -> bool {
+        let hoja = match kind {
+            PaneKind::Guion => "guion",
+            PaneKind::Asistente => "asistente",
+            _ => return false,
+        };
+        if self.phone {
+            self.hoja_pedida = (self.hoja_pedida.0 + 1, hoja);
+        }
+        self.phone
     }
 
     /// Shows the compact dock, or the wide one, keeping whichever is put
@@ -10659,6 +10682,8 @@ impl Studio {
 
         app.set_on_start(self.on_start);
         app.set_project_name(self.project_name.as_str().into());
+        app.set_phone_ask(self.hoja_pedida.1.into());
+        app.set_phone_ask_token(self.hoja_pedida.0);
         app.set_project_status(
             if self.dirty {
                 "unsaved changes"

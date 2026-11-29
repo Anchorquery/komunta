@@ -36,7 +36,9 @@ pub fn mirador(ia: &Ia, config: &Value) -> Option<&'static str> {
         "auto" => cerebro?,
         elegido => elegido,
     };
-    MiradorCli::MODOS.into_iter().find(|cli| *cli == modo)
+    MiradorCli::MODOS
+        .into_iter()
+        .find(|cli| *cli == modo && crate::ia::disponible(cli))
 }
 
 /// The providers that describe for `ia` under the engine's `config`, in

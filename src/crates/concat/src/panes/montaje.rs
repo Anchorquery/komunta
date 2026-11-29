@@ -442,25 +442,23 @@ impl MontajePane {
 
     fn action(&mut self, name: &str, studio: &mut Studio) {
         match name {
+            "browse-material" if studio.phone => pick_material_on_phone(),
             "browse-material" => pick(
                 "material",
                 t("montaje.whereIsMaterial"),
                 self.material.clone(),
             ),
-            "browse-script" => {
-                crate::host::after_dialog(
-                    || {
-                        platform::pick_files(
-                            &t("montaje.chooseScript"),
-                            Some(("Guion", &DOCUMENT[..])),
-                        )
-                        .and_then(|files| files.into_iter().next())
-                    },
-                    |studio, _, _, file| {
+            // Through the picker every platform has: a phone's is the
+            // system's own screen, which answers later.
+            "browse-script" => crate::host::pick_files_then(
+                t("montaje.chooseScript"),
+                Some(("Guion".to_owned(), &DOCUMENT[..])),
+                |studio, _, _, files| {
+                    if let Some(file) = files.into_iter().next() {
                         studio.handle(Msg::Montaje(MontajeMsg::Chosen("script".into(), file)));
-                    },
-                );
-            }
+                    }
+                },
+            ),
             "clear-script" => self.script.clear(),
             "brand-new" => self.plantilla.open_new(datos(studio).carpeta_marcas()),
             "brand-edit" => {
@@ -639,7 +637,7 @@ impl MontajePane {
         self.progress = 0.0;
         self.message = t("montaje.starting");
         self.parada = Parada::default();
-        if !studio.dock.contains(PaneKind::Guion) {
+        if !studio.hoja_en_telefono(PaneKind::Guion) && !studio.dock.contains(PaneKind::Guion) {
             studio.dock.replace(PaneKind::Media, PaneKind::Guion);
         }
         let corrida = Corrida {
@@ -803,6 +801,38 @@ fn pick(field: &'static str, title: String, current: String) {
             studio.handle(Msg::Montaje(MontajeMsg::Chosen(field.into(), folder)));
         },
     );
+}
+
+/// A phone has no folders to choose from: the clips are picked from the
+/// gallery, the picker copies them into the app's storage, and they are
+/// gathered into a folder of their own under the app's data, which is the
+/// material.
+fn pick_material_on_phone() {
+    crate::host::pick_files_then(t("montaje.whereIsMaterial"), None, |studio, _, _, files| {
+        let sello = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let carpeta = studio.host.dirs.data.join("material").join(sello.to_string());
+        match gather(&carpeta, &files) {
+            Ok(()) => studio.handle(Msg::Montaje(MontajeMsg::Chosen("material".into(), carpeta))),
+            Err(error) => studio.notify(&error, true),
+        }
+    });
+}
+
+/// Moves `files` into `folder`, made for them. The picker's copies are the
+/// app's own, so moving them costs nothing; one that cannot be moved, on
+/// another volume, is copied.
+fn gather(folder: &Path, files: &[PathBuf]) -> Result<(), String> {
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    for file in files {
+        let Some(name) = file.file_name() else { continue };
+        let to = folder.join(name);
+        if std::fs::rename(file, &to).is_err() {
+            std::fs::copy(file, &to).map_err(|error| format!("{}: {error}", file.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn strings<'a>(items: impl Iterator<Item = &'a str>) -> ModelRc<SharedString> {

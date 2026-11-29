@@ -28,8 +28,13 @@ const MODELO_GEMINI: &str = "gemini-3.8-flash";
 const AJUSTES_CODEX: &str = r#"{"skills":{"include_instructions":false,"bundled":{"enabled":false}}}"#;
 
 /// The agents the pane can hold besides Komunta's own, by the id the
-/// preferences keep and the name the person sees.
-pub const AGENTES: [(&str, &str); 3] = [("gemini", "Gemini CLI"), ("claude", "Claude Code"), ("codex", "Codex")];
+/// preferences keep and the name the person sees. None on a phone, which
+/// runs no other program: there Komunta's own is the one agent.
+pub const AGENTES: &[(&str, &str)] = if montaje::ia::HAY_CLIS {
+    &[("gemini", "Gemini CLI"), ("claude", "Claude Code"), ("codex", "Codex")]
+} else {
+    &[]
+};
 
 /// How to start the agent `id`. The Node ones go through `npx`, which
 /// fetches them the first time. Gemini CLI is handed Komunta's Google key,

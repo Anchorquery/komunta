@@ -100,7 +100,7 @@ impl AjustesIa {
             proveedor_de(campo, "model").map(|p| (p, self.modelos(p, &studio.prefs.montaje.ia)));
         let elegida = &mut studio.prefs.montaje.ia;
         match campo {
-            "brain" => elegida.cerebro = de_lista(&ia::CEREBROS),
+            "brain" => elegida.cerebro = de_lista(&cerebros()),
             "fallback-1" | "fallback-2" => {
                 let actual = respaldo_actual(elegida);
                 let mut dos = [actual.first().cloned(), actual.get(1).cloned()];
@@ -117,7 +117,7 @@ impl AjustesIa {
                     .map(|e| (*e).to_owned())
             }
             "describer" => {
-                elegida.descripcion = ia::DESCRIPCIONES.get(indice).map(|d| (*d).to_owned())
+                elegida.descripcion = descripciones().get(indice).map(|d| (*d).to_owned())
             }
             "second-pass" => elegida.segunda_pasada = (indice == 1).then_some(false),
             "whisper-es" => elegida.transcripcion_es = whispers.get(indice).cloned(),
@@ -256,13 +256,13 @@ impl AjustesIa {
         let prefs = &studio.prefs.montaje;
         let ia = &prefs.ia;
         let cerebro = ia.cerebro.as_deref().unwrap_or("");
-        datos.brain = ia::CEREBROS
+        datos.brain = cerebros()
             .iter()
             .position(|c| *c == cerebro)
             .map_or(0, |i| i as i32 + 1);
         datos.brains = strings(
             std::iter::once(t("montaje.brainEngineChoice"))
-                .chain(ia::CEREBROS.iter().map(|c| nombre_cerebro(c))),
+                .chain(cerebros().iter().map(|c| nombre_cerebro(c))),
         );
         let respaldo = respaldo_actual(ia);
         let posicion = |n: usize| {
@@ -288,12 +288,12 @@ impl AjustesIa {
                 .map(|e| t(&format!("montaje.effort.{e}"))),
         );
         let describe = ia.descripcion.as_deref().unwrap_or("auto");
-        datos.describer = ia::DESCRIPCIONES
+        datos.describer = descripciones()
             .iter()
             .position(|d| *d == describe)
             .unwrap_or(0) as i32;
         datos.describers = strings(
-            ia::DESCRIPCIONES
+            descripciones()
                 .iter()
                 .map(|d| t(&format!("montaje.describer.{}", d.replace('_', "")))),
         );
@@ -485,11 +485,18 @@ fn whispers(studio: &Studio) -> Vec<concat_speech::transcribe::ModelStatus> {
 
 /// Who may take over from the planner: every AI but the manual one.
 fn respaldos() -> Vec<&'static str> {
-    ia::CEREBROS
-        .iter()
-        .copied()
-        .filter(|c| *c != "manual")
-        .collect()
+    cerebros().into_iter().filter(|c| *c != "manual").collect()
+}
+
+/// The planners this build can run, as Settings offers them: on a phone,
+/// no command-line AI ([`ia::disponible`]).
+fn cerebros() -> Vec<&'static str> {
+    ia::CEREBROS.into_iter().filter(|c| ia::disponible(c)).collect()
+}
+
+/// Who can describe in this build, as Settings offers it.
+fn descripciones() -> Vec<&'static str> {
+    ia::DESCRIPCIONES.into_iter().filter(|d| ia::disponible(d)).collect()
 }
 
 /// The fallbacks in force: chosen, or the engine's.

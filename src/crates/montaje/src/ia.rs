@@ -8,6 +8,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::proveedores::Proveedor;
 
+/// Whether this build runs the command-line AIs - Claude Code, Codex,
+/// Gemini CLI. A phone runs no other program: there the montage plans and
+/// describes by API only, and Settings does not offer them.
+pub const HAY_CLIS: bool = !cfg!(any(target_os = "android", target_os = "ios"));
+
+/// The AIs that run as a program of their own, by the settings' name.
+pub const CLIS: [&str; 3] = ["claude_code", "codex", "gemini_cli"];
+
+/// Whether the planner or describer `nombre` can run in this build.
+pub fn disponible(nombre: &str) -> bool {
+    HAY_CLIS || !CLIS.contains(&nombre)
+}
+
 /// The AIs that can plan, by the settings' name for each.
 pub const CEREBROS: [&str; 7] = [
     "claude_code",
@@ -48,8 +61,14 @@ const WHISPER: [&str; 6] = [
     "large-v3-eu",
 ];
 
-/// The whisper that hears Spanish when none is chosen.
-pub const WHISPER_ES: &str = "large-v3-q5_0";
+/// The whisper that hears Spanish when none is chosen. On a phone, the
+/// turbo one: several times quicker on its processor, and half the size
+/// to download.
+pub const WHISPER_ES: &str = if cfg!(any(target_os = "android", target_os = "ios")) {
+    "large-v3-turbo-q5_0"
+} else {
+    "large-v3-q5_0"
+};
 /// The whisper that hears Basque when none is chosen: the Basque
 /// fine-tune.
 pub const WHISPER_EU: &str = "large-v3-eu";

@@ -811,33 +811,32 @@ component Composer inherits Rectangle {
     }
 }
 
-export component AsistentePane inherits Pane {
-    in property <int> pane-seat;
-    in property <bool> pane-removable;
-    callback pane-picked(kind: PaneKind);
-    callback pane-removed();
+/// The chat: the conversation, or the welcome, over the plan, the question
+/// waiting for a yes and the composer. The pane puts it under its header; a
+/// phone shows it in a sheet (phone/editor.slint), with `con-agente`.
+export component AsistenteCuerpo inherits VerticalLayout {
+    /// Shows the agent and the new-chat button above the chat.
+    in property <bool> con-agente;
 
     init => { AsistentePanel.shown(); }
 
-    // The agent picked at the top, where the title would be: it is what
-    // the pane is.
-    PaneHeader {
-        title: "";
+    // The pane's header holds the agent and the new chat; a phone's sheet
+    // has only a title, so they come in here as a row of their own.
+    if root.con-agente: HorizontalLayout {
+        vertical-stretch: 0;
+        padding-left: 10px;
+        padding-right: 6px;
+        padding-top: 4px;
+        spacing: 6px;
 
-        VerticalLayout {
-            alignment: center;
-            Select {
-                flat: true;
-                snug: true;
-                height: 28px;
-                min-width: 60px;
-                max-width: self.natural-width;
-                horizontal-stretch: 0;
-                options: AsistentePanel.agents;
-                current: AsistentePanel.agent;
-                enabled: !AsistentePanel.busy;
-                changed(index) => { AsistentePanel.agent-chosen(index); }
-            }
+        Select {
+            flat: true;
+            height: 36px;
+            horizontal-stretch: 1;
+            options: AsistentePanel.agents;
+            current: AsistentePanel.agent;
+            enabled: !AsistentePanel.busy;
+            changed(index) => { AsistentePanel.agent-chosen(index); }
         }
 
         VerticalLayout {
@@ -849,18 +848,8 @@ export component AsistentePane inherits Pane {
                 clicked => { AsistentePanel.clear(); }
             }
         }
-
-        VerticalLayout {
-            alignment: center;
-            PaneSwitcher {
-                kind: PaneKind.asistente;
-                seat: root.pane-seat;
-                removable: root.pane-removable;
-                picked(kind) => { root.pane-picked(kind); }
-                removed => { root.pane-removed(); }
-            }
-        }
     }
+
 
     if AsistentePanel.lines.length == 0 && !AsistentePanel.busy: Bienvenida {
         vertical-stretch: 1;
@@ -930,4 +919,56 @@ export component AsistentePane inherits Pane {
             chose(option, value) => { AsistentePanel.option-chosen(option, value); }
         }
     }
+}
+
+export component AsistentePane inherits Pane {
+    in property <int> pane-seat;
+    in property <bool> pane-removable;
+    callback pane-picked(kind: PaneKind);
+    callback pane-removed();
+
+    // The agent picked at the top, where the title would be: it is what
+    // the pane is.
+    PaneHeader {
+        title: "";
+
+        VerticalLayout {
+            alignment: center;
+            Select {
+                flat: true;
+                snug: true;
+                height: 28px;
+                min-width: 60px;
+                max-width: self.natural-width;
+                horizontal-stretch: 0;
+                options: AsistentePanel.agents;
+                current: AsistentePanel.agent;
+                enabled: !AsistentePanel.busy;
+                changed(index) => { AsistentePanel.agent-chosen(index); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                glyph: Glyph.plus;
+                label: I18n.t("asistente.clear");
+                enabled: !AsistentePanel.busy;
+                clicked => { AsistentePanel.clear(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            PaneSwitcher {
+                kind: PaneKind.asistente;
+                seat: root.pane-seat;
+                removable: root.pane-removable;
+                picked(kind) => { root.pane-picked(kind); }
+                removed => { root.pane-removed(); }
+            }
+        }
+    }
+
+    AsistenteCuerpo { vertical-stretch: 1; }
 }

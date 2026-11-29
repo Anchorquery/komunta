@@ -23,6 +23,11 @@ export component PhoneSheet inherits Rectangle {
     /// How much of the screen the sheet takes: enough for a panel, with
     /// the monitor still in view above it.
     in property <length> sheet-height: root.height * 0.6;
+    /// The height under the header. A body that scrolls by itself (a
+    /// chat, a long script) is given this as its height, so the sheet's
+    /// own scroll has nothing to move.
+    out property <length> body-height: root.sheet-height - root.head-h;
+    property <length> head-h: 50px;
 
     callback closed();
 
@@ -60,7 +65,7 @@ export component PhoneSheet inherits Rectangle {
         VerticalLayout {
             // ── the header ────────────────────────────────────────────────
             Rectangle {
-                height: 50px;
+                height: root.head-h;
 
                 // The swipe: a drag down on the header slides the sheet
                 // with the finger and, let go of far enough down, closes

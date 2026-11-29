@@ -442,7 +442,7 @@ impl AsistentePane {
     /// A call waits for the person's yes: the pane is put on screen if it
     /// is not, so the question is seen.
     fn preguntar(&mut self, pregunta: Pregunta, studio: &mut Studio) {
-        if !studio.dock.contains(PaneKind::Asistente) {
+        if !studio.hoja_en_telefono(PaneKind::Asistente) && !studio.dock.contains(PaneKind::Asistente) {
             self.alternar(studio);
         }
         self.preguntas.push_back(pregunta);
