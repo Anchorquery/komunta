@@ -184,9 +184,24 @@ jobs:
           echo "CARGO_APK_RELEASE_KEYSTORE=$keystore" >> "$GITHUB_ENV"
           echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=concat" >> "$GITHUB_ENV"
 
+      # Komunta: los runners de un repo privado traen unos 8 GB de memoria, y
+      # el enlazado de la ventana para arm64 (LTO, una sola unidad) se los
+      # comía: el runner dejaba de responder. Swap de sobra en /mnt.
+      - name: Swap para el enlazado
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+
       # The build environment first, then the build under it.
       - name: Build the APK
         working-directory: src
+        env:
+          # Komunta: menos compilaciones a la vez, menos memoria de golpe.
+          CARGO_BUILD_JOBS: 2
         run: |
           set -o pipefail
           eval "$(scripts/mobile-env.sh ${{ matrix.target }})"

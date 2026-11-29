@@ -631,6 +631,8 @@
   "phone.canvas": "Полотно",
   "phone.canvasMainLaneOnly": "Тло мають лише відео та зображення на найнижчій доріжці зображення.",
   "phone.captions": "Субтитри",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "Дублювати",
   "phone.edit": "Редагувати",
   "phone.emptyLanes": "Торкніться «Медіа» внизу, щоб додати відео; воно з’явиться тут.",

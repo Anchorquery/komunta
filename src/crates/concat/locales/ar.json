@@ -631,6 +631,8 @@
   "phone.canvas": "اللوحة",
   "phone.canvasMainLaneOnly": "لا يملك خلفية إلا الفيديو والصور الثابتة على أدنى مسار للصور.",
   "phone.captions": "تسميات توضيحية",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "تكرار",
   "phone.edit": "تحرير",
   "phone.emptyLanes": "انقر على الوسائط بالأسفل لإحضار فيديو؛ سيظهر هنا.",

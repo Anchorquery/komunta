@@ -631,6 +631,8 @@
   "phone.canvas": "畫布",
   "phone.canvasMainLaneOnly": "只有最下層畫面軌道上的影片與圖片才有背景。",
   "phone.captions": "字幕",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "複製",
   "phone.edit": "編輯",
   "phone.emptyLanes": "點一下下方的「媒體」匯入影片，它會出現在這裡。",

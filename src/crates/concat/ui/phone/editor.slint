@@ -407,7 +407,7 @@ export component PhoneEditor inherits Rectangle {
             : name == "clip-enhance" ? I18n.t("common.enhance")
             : name == "clip-layer" ? I18n.t("configPane.filter")
             : name == "clip-mask" ? I18n.t("mask.title")
-            : name == "guion" ? I18n.t("guion.title")
+            : name == "guion" ? I18n.t("phone.script")
             : name == "asistente" ? I18n.t("asistente.title")
             : "";
     }
@@ -867,7 +867,7 @@ export component PhoneEditor inherits Rectangle {
             // start from, and its script beside it.
             ToolItem {
                 glyph: Glyph.sparkle;
-                label: I18n.t("montaje.build");
+                label: I18n.t("phone.montage");
                 clicked => {
                     root.hide();
                     root.montage-clicked();
@@ -875,7 +875,7 @@ export component PhoneEditor inherits Rectangle {
             }
             ToolItem {
                 glyph: Glyph.book;
-                label: I18n.t("guion.title");
+                label: I18n.t("phone.script");
                 current: root.sheet == "guion";
                 clicked => { root.show("guion", false); }
             }

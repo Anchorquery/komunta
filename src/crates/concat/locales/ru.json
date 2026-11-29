@@ -631,6 +631,8 @@
   "phone.canvas": "Холст",
   "phone.canvasMainLaneOnly": "Фон есть только у видео и картинок на самой нижней дорожке изображения.",
   "phone.captions": "Субтитры",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "Дублировать",
   "phone.edit": "Правка",
   "phone.emptyLanes": "Коснитесь «Медиа» внизу, чтобы добавить видео; оно появится здесь.",

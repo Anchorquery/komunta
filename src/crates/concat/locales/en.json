@@ -631,6 +631,8 @@
   "phone.canvas": "Canvas",
   "phone.canvasMainLaneOnly": "Only videos and stills on the lowest picture lane have a background.",
   "phone.captions": "Captions",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "Duplicate",
   "phone.edit": "Edit",
   "phone.emptyLanes": "Tap Media below to bring in a video; it lands here.",

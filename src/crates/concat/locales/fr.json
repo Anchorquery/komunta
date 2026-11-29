@@ -631,6 +631,8 @@
   "phone.canvas": "Canevas",
   "phone.canvasMainLaneOnly": "Seules les vidéos et images fixes de la piste d'image la plus basse ont un arrière-plan.",
   "phone.captions": "Sous-titres",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "Dupliquer",
   "phone.edit": "Modifier",
   "phone.emptyLanes": "Touchez Médias ci-dessous pour importer une vidéo ; elle arrivera ici.",

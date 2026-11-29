@@ -631,6 +631,8 @@
   "phone.canvas": "キャンバス",
   "phone.canvasMainLaneOnly": "背景を持てるのは、映像のある一番下のレーンの動画と静止画だけです。",
   "phone.captions": "字幕",
+  "phone.montage": "Montage",
+  "phone.script": "Script",
   "phone.duplicate": "複製",
   "phone.edit": "編集",
   "phone.emptyLanes": "下の「メディア」をタップして動画を読み込むと、ここに置かれます。",
