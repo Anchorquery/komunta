@@ -2,12 +2,18 @@
 //! store (Windows' Credential Manager, the macOS keychain), never a file
 //! in the clear. A run reads them from there ([`claves`]); the old
 //! engine's `.env` is still looked in, until its keys are brought over.
+//!
+//! Android has no store the `keyring` crate can reach, so there the keys
+//! go to a file in the app's private storage ([`ArchivoDeClaves`]), which
+//! no other app can read.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::proveedores::Proveedor;
 
 /// The credential store's service name for Komunta's keys.
+#[cfg(not(target_os = "android"))]
 const SERVICIO: &str = "Komunta";
 
 /// Something that keeps keys by provider.
@@ -24,12 +30,14 @@ pub trait Llavero {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LlaveroSistema;
 
+#[cfg(not(target_os = "android"))]
 impl LlaveroSistema {
     fn entrada(proveedor: Proveedor) -> Result<keyring::Entry, String> {
         keyring::Entry::new(SERVICIO, proveedor.id()).map_err(|error| error.to_string())
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Llavero for LlaveroSistema {
     fn leer(&self, proveedor: Proveedor) -> Option<String> {
         Self::entrada(proveedor).ok()?.get_password().ok()
@@ -46,6 +54,87 @@ impl Llavero for LlaveroSistema {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(format!("no se pudo borrar la clave: {error}")),
         }
+    }
+}
+
+/// On Android, the file in the app's private storage. The activity points
+/// `XDG_CONFIG_HOME` there before the window starts (see concat-android).
+#[cfg(target_os = "android")]
+impl LlaveroSistema {
+    fn archivo() -> Option<ArchivoDeClaves> {
+        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)?;
+        Some(ArchivoDeClaves::new(base.join("app.komunta.editor").join("claves.json")))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Llavero for LlaveroSistema {
+    fn leer(&self, proveedor: Proveedor) -> Option<String> {
+        Self::archivo()?.leer(proveedor)
+    }
+
+    fn guardar(&self, proveedor: Proveedor, clave: &str) -> Result<(), String> {
+        Self::archivo()
+            .ok_or_else(|| "no hay carpeta privada para la clave".to_owned())?
+            .guardar(proveedor, clave)
+    }
+
+    fn borrar(&self, proveedor: Proveedor) -> Result<(), String> {
+        Self::archivo().map_or(Ok(()), |archivo| archivo.borrar(proveedor))
+    }
+}
+
+/// Keys in a JSON file, by provider id. Only for a folder no one else can
+/// read: the keys are in the clear inside it.
+#[derive(Clone, Debug)]
+pub struct ArchivoDeClaves {
+    ruta: PathBuf,
+}
+
+impl ArchivoDeClaves {
+    /// Keys kept in the file at `ruta`, made on the first one kept.
+    pub fn new(ruta: PathBuf) -> Self {
+        Self { ruta }
+    }
+
+    fn todas(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(&self.ruta)
+            .ok()
+            .and_then(|texto| serde_json::from_str(&texto).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes beside the file and renames over it, so a crash mid-write
+    /// never leaves half a file.
+    fn escribir(&self, claves: &BTreeMap<String, String>) -> Result<(), String> {
+        if let Some(carpeta) = self.ruta.parent() {
+            std::fs::create_dir_all(carpeta).map_err(|error| format!("no se pudo guardar la clave: {error}"))?;
+        }
+        let texto = serde_json::to_string_pretty(claves).map_err(|error| error.to_string())?;
+        let temporal = self.ruta.with_extension("json.tmp");
+        std::fs::write(&temporal, texto)
+            .and_then(|()| std::fs::rename(&temporal, &self.ruta))
+            .map_err(|error| format!("no se pudo guardar la clave: {error}"))
+    }
+}
+
+impl Llavero for ArchivoDeClaves {
+    fn leer(&self, proveedor: Proveedor) -> Option<String> {
+        self.todas().remove(proveedor.id())
+    }
+
+    fn guardar(&self, proveedor: Proveedor, clave: &str) -> Result<(), String> {
+        let mut claves = self.todas();
+        claves.insert(proveedor.id().to_owned(), clave.to_owned());
+        self.escribir(&claves)
+    }
+
+    fn borrar(&self, proveedor: Proveedor) -> Result<(), String> {
+        let mut claves = self.todas();
+        if claves.remove(proveedor.id()).is_none() {
+            return Ok(());
+        }
+        self.escribir(&claves)
     }
 }
 
@@ -145,6 +234,23 @@ mod tests {
         );
         assert!(limpiar("corta").is_err());
         assert!(limpiar("sk-ant api03 with spaces inside").is_err());
+    }
+
+    #[test]
+    fn a_file_of_keys_keeps_each_provider_apart_and_survives_reopening() {
+        let carpeta = std::env::temp_dir().join(format!("komunta-claves-{}", std::process::id()));
+        let ruta = carpeta.join("dentro").join("claves.json");
+        let archivo = ArchivoDeClaves::new(ruta.clone());
+        assert_eq!(archivo.leer(Proveedor::Google), None);
+        archivo.borrar(Proveedor::Google).unwrap();
+        archivo.guardar(Proveedor::Google, "AIza-guardada").unwrap();
+        archivo.guardar(Proveedor::OpenAi, "sk-guardada").unwrap();
+        let reabierto = ArchivoDeClaves::new(ruta);
+        assert_eq!(reabierto.leer(Proveedor::Google).as_deref(), Some("AIza-guardada"));
+        reabierto.borrar(Proveedor::Google).unwrap();
+        assert_eq!(archivo.leer(Proveedor::Google), None);
+        assert_eq!(archivo.leer(Proveedor::OpenAi).as_deref(), Some("sk-guardada"));
+        let _ = std::fs::remove_dir_all(&carpeta);
     }
 
     #[test]

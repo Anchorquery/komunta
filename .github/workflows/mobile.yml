@@ -73,6 +73,12 @@ on:
         required: false
   # Komunta: sin disparadores automáticos para no gastar minutos del repo privado.
   workflow_dispatch:
+    inputs:
+      plataforma:
+        description: Qué teléfono compilar. iOS corre en macOS, que gasta los minutos unas 10 veces más rápido.
+        type: choice
+        options: [android, ios, ambas]
+        default: android
 
 concurrency:
   group: mobile-${{ github.workflow }}-${{ github.ref }}
@@ -87,6 +93,8 @@ env:
 jobs:
   android:
     name: Android ${{ matrix.abi }}
+    # Komunta: a mano se elige la plataforma; release.yml no la pasa y compila las dos.
+    if: inputs.plataforma != 'ios'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # arm64 is the APK that ships. x86_64 is the same source built for CI's
@@ -226,7 +234,7 @@ jobs:
           fi
           sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
           tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          apk=src/target/release/apk/Concat.apk
+          apk=src/target/release/apk/Komunta.apk
           "$tools/apksigner" sign --ks "$keystore" --ks-pass env:KEYSTORE_PASSWORD \
             --ks-key-alias "$alias" --key-pass env:KEY_PASSWORD "$apk" < /dev/null
           rm -f "$keystore"
@@ -251,14 +259,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir stage
-          cp src/target/release/apk/Concat.apk "stage/Concat-$VERSION-android-${{ matrix.abi }}.apk"
+          cp src/target/release/apk/Komunta.apk "stage/Komunta-$VERSION-android-${{ matrix.abi }}.apk"
           ls -l stage
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Concat-* is what a release publishes; the emulator's APK is
           # named so it never is.
-          name: ${{ matrix.ship && 'Concat-android-arm64' || 'smoke-apk-android-x86_64' }}
+          name: ${{ matrix.ship && 'Komunta-android-arm64' || 'smoke-apk-android-x86_64' }}
           path: stage/*
           if-no-files-found: error
 
@@ -270,6 +278,7 @@ jobs:
   android-smoke:
     name: Android smoke (API ${{ matrix.api }})
     needs: android
+    if: inputs.plataforma != 'ios'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -317,7 +326,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
-          script: scripts/ci/smoke-android.sh --out smoke-android --wait 60 apk/Concat-*.apk
+          script: scripts/ci/smoke-android.sh --out smoke-android --wait 60 --package app.komunta.editor apk/Komunta-*.apk
 
       # The log, the screenshot and the rest, pass or fail.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -330,6 +339,7 @@ jobs:
 
   ios:
     name: iOS arm64
+    if: inputs.plataforma != 'android'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -441,6 +451,7 @@ jobs:
   # build's environment is written out in the build step below.
   ios-simulator:
     name: iOS simulator smoke
+    if: inputs.plataforma != 'android'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
