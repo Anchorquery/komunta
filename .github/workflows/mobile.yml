@@ -433,12 +433,12 @@ jobs:
           set -euo pipefail
           mkdir -p stage payload/Payload
           cp -R src/target/aarch64-apple-ios/release/Concat.app payload/Payload/
-          (cd payload && ditto -c -k --keepParent Payload "../stage/Concat-$VERSION-ios-arm64.ipa")
+          (cd payload && ditto -c -k --keepParent Payload "../stage/Komunta-$VERSION-ios-arm64.ipa")
           ls -l stage
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Concat-ios-arm64
+          name: Komunta-ios-arm64
           path: stage/*
           if-no-files-found: error
 
