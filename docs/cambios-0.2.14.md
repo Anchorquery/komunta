@@ -1,6 +1,6 @@
 # Komunta 0.2.14
 
-Compilación local de Windows x86_64 preparada el 28 de noviembre de 2026. Se numera 0.2.14 para quedar por encima de las releases v0.2.10–v0.2.13 de Concat que hay en este repositorio: el actualizador ofrece siempre la versión más alta.
+Compilación local de Windows x86_64 preparada el 28 de noviembre de 2026. Se numera 0.2.14 para quedar por encima de Concat v0.2.13, la última release del proyecto del que viene Komunta (jub0t/Concat). El actualizador de Komunta lee las releases de Anchorquery/komunta y ofrece siempre la versión más alta.
 
 - Al guardar el montaje o crear una versión, el trabajo pasa a `listo`, con proyecto, versión y formatos. Antes podía conservar `planificando` aunque el vídeo ya se hubiera exportado.
 - Se limpian los errores de un intento anterior después de guardar correctamente.
