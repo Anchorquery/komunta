@@ -48,6 +48,7 @@ impl Pedido {
         receta.formatos_extra = self.receta.formatos_extra.clone();
         receta.ritmo = self.receta.ritmo;
         receta.gigante = self.receta.gigante;
+        receta.encuadre = self.receta.encuadre;
         receta
     }
 

@@ -103,6 +103,7 @@ fn ejecutar() -> Result<PathBuf, String> {
         carpeta: salida.clone(),
         sondear: sondeo::sondear,
         gigante: receta.gigante,
+        encuadre: receta.encuadre,
     };
     let nombre = estado["nombre"]
         .as_str()

@@ -19,6 +19,7 @@ import { CopyChip, Modal, Progress } from "primitives/modal.slint";
 import { Glyph, Icon } from "icons.slint";
 import { Select } from "primitives/select.slint";
 import { Focus } from "util.slint";
+import { PaneScroll } from "workspace/pane.slint";
 import { Chip, ChipOption, ChipRow, FormRow, LinkButton, PillButton, PlainInput } from "start.slint";
 
 export struct MontajeData {
@@ -52,6 +53,9 @@ export struct MontajeData {
     /// 0 an emphasis caption opens with one word as large as the frame
     /// allows, 1 it does not.
     flash: int,
+    /// 0 a shot of another shape is fitted whole over a blur of itself,
+    /// 1 it is cut to fill the frame.
+    framing: int,
     /// 0 as the kind has it, 1 from the script, 2 from the voice, 3 key
     /// phrases, 4 none.
     captions: int,
@@ -399,161 +403,191 @@ export component MontajeDialog inherits Modal {
         }
 
         // ── 2. what it is for ────────────────────────────────────────
-        if root.data.step == 1: VerticalLayout {
-            FormRow {
-                label: I18n.upper("montaje.kind");
-                stacked: root.narrow;
+        // The longest page: on a short window it scrolls, so the buttons
+        // under it stay on screen.
+        if root.data.step == 1: PaneScroll {
+            height: Math.max(160px, Math.min(what.preferred-height, root.height - 300px));
 
-                KindField {
-                    data: root.data;
-                    changed(index) => { root.choice-changed("recipe", index); }
-                }
-            }
+            what := VerticalLayout {
+                FormRow {
+                    label: I18n.upper("montaje.kind");
+                    stacked: root.narrow;
 
-            FormRow {
-                label: I18n.upper("montaje.request");
-                stacked: root.narrow;
-
-                Rectangle {
-                    height: 96px;
-                    border-radius: Theme.r;
-                    background: Theme.launch-well;
-                    border-width: 1px;
-                    border-color: request.has-focus ? Theme.accent : Theme.line;
-                    clip: true;
-
-                    request := TextInput {
-                        x: 10px;
-                        y: 8px;
-                        width: parent.width - 20px;
-                        height: parent.height - 16px;
-                        text <=> root.request-draft;
-                        color: Theme.fg;
-                        font-size: Theme.fs;
-                        single-line: false;
-                        wrap: word-wrap;
-                        selection-background-color: Theme.accent;
-                        selection-foreground-color: Theme.on-accent;
-                        edited => { root.text-edited("request", self.text); }
-                    }
-
-                    if root.request-draft == "" && !request.has-focus: Text {
-                        x: 10px;
-                        y: 8px;
-                        width: parent.width - 20px;
-                        text: I18n.t("montaje.requestPlaceholder");
-                        color: Theme.fg-dim;
-                        font-size: Theme.fs;
-                        wrap: word-wrap;
+                    KindField {
+                        data: root.data;
+                        changed(index) => { root.choice-changed("recipe", index); }
                     }
                 }
-            }
 
-            FormRow {
-                label: I18n.upper("montaje.formats");
-                stacked: root.narrow;
+                FormRow {
+                    label: I18n.upper("montaje.request");
+                    stacked: root.narrow;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
+                    Rectangle {
+                        height: 96px;
+                        border-radius: Theme.r;
+                        background: Theme.launch-well;
+                        border-width: 1px;
+                        border-color: request.has-focus ? Theme.accent : Theme.line;
+                        clip: true;
 
-                    Chip {
-                        label: I18n.t("montaje.vertical");
-                        ratio: 9 / 16;
-                        selected: root.data.vertical;
-                        clicked => { root.choice-changed("vertical", root.data.vertical ? 0 : 1); }
-                    }
+                        request := TextInput {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            text <=> root.request-draft;
+                            color: Theme.fg;
+                            font-size: Theme.fs;
+                            single-line: false;
+                            wrap: word-wrap;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.on-accent;
+                            edited => { root.text-edited("request", self.text); }
+                        }
 
-                    Chip {
-                        label: I18n.t("montaje.wide");
-                        ratio: 16 / 9;
-                        selected: root.data.wide;
-                        clicked => { root.choice-changed("wide", root.data.wide ? 0 : 1); }
-                    }
-
-                    Chip {
-                        label: I18n.t("montaje.square");
-                        ratio: 1;
-                        selected: root.data.square;
-                        clicked => { root.choice-changed("square", root.data.square ? 0 : 1); }
-                    }
-                }
-            }
-
-            FormRow {
-                label: I18n.upper("montaje.pace");
-                stacked: root.narrow;
-
-                VerticalLayout {
-                    spacing: 4px;
-                    ChipRow {
-                        options: [
-                            { label: I18n.t("montaje.paceNatural"), ratio: 0 },
-                            { label: I18n.t("montaje.paceBrisk"), ratio: 0 },
-                        ];
-                        current: root.data.pace;
-                        changed(index) => { root.choice-changed("pace", index); }
-                    }
-                    Text {
-                        text: root.data.pace == 0 ? I18n.t("montaje.paceNaturalHint") : I18n.t("montaje.paceBriskHint");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-
-            FormRow {
-                label: I18n.upper("montaje.flash");
-                stacked: root.narrow;
-
-                VerticalLayout {
-                    spacing: 4px;
-                    ChipRow {
-                        options: [
-                            { label: I18n.t("montaje.flashOn"), ratio: 0 },
-                            { label: I18n.t("montaje.flashOff"), ratio: 0 },
-                        ];
-                        current: root.data.flash;
-                        changed(index) => { root.choice-changed("flash", index); }
-                    }
-                    Text {
-                        text: root.data.flash == 0 ? I18n.t("montaje.flashOnHint") : I18n.t("montaje.flashOffHint");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-
-            FormRow {
-                label: I18n.upper("montaje.brand");
-                stacked: root.narrow;
-                last: true;
-
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 14px;
-                    Select {
-                        width: 240px;
-                        options: root.data.brands;
-                        current: root.data.brand;
-                        // A template just saved is chosen from Rust.
-                        follows: true;
-                        changed(index) => { root.choice-changed("brand", index); }
-                    }
-                    if root.data.brand > 0: VerticalLayout {
-                        alignment: center;
-                        LinkButton {
-                            label: I18n.t("plantilla.edit");
-                            clicked => { root.action("brand-edit"); }
+                        if root.request-draft == "" && !request.has-focus: Text {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            text: I18n.t("montaje.requestPlaceholder");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs;
+                            wrap: word-wrap;
                         }
                     }
+                }
+
+                FormRow {
+                    label: I18n.upper("montaje.formats");
+                    stacked: root.narrow;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        Chip {
+                            label: I18n.t("montaje.vertical");
+                            ratio: 9 / 16;
+                            selected: root.data.vertical;
+                            clicked => { root.choice-changed("vertical", root.data.vertical ? 0 : 1); }
+                        }
+
+                        Chip {
+                            label: I18n.t("montaje.wide");
+                            ratio: 16 / 9;
+                            selected: root.data.wide;
+                            clicked => { root.choice-changed("wide", root.data.wide ? 0 : 1); }
+                        }
+
+                        Chip {
+                            label: I18n.t("montaje.square");
+                            ratio: 1;
+                            selected: root.data.square;
+                            clicked => { root.choice-changed("square", root.data.square ? 0 : 1); }
+                        }
+                    }
+                }
+
+                // Only the wider frames meet a phone's vertical shots.
+                if root.data.wide || root.data.square: FormRow {
+                    label: I18n.upper("montaje.framing");
+                    stacked: root.narrow;
+
                     VerticalLayout {
-                        alignment: center;
-                        LinkButton {
-                            label: I18n.t("plantilla.new");
-                            clicked => { root.action("brand-new"); }
+                        spacing: 4px;
+                        ChipRow {
+                            options: [
+                                { label: I18n.t("montaje.framingBlur"), ratio: 0 },
+                                { label: I18n.t("montaje.framingFill"), ratio: 0 },
+                            ];
+                            current: root.data.framing;
+                            changed(index) => { root.choice-changed("framing", index); }
+                        }
+                        Text {
+                            text: root.data.framing == 0 ? I18n.t("montaje.framingBlurHint") : I18n.t("montaje.framingFillHint");
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("montaje.pace");
+                    stacked: root.narrow;
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        ChipRow {
+                            options: [
+                                { label: I18n.t("montaje.paceNatural"), ratio: 0 },
+                                { label: I18n.t("montaje.paceBrisk"), ratio: 0 },
+                            ];
+                            current: root.data.pace;
+                            changed(index) => { root.choice-changed("pace", index); }
+                        }
+                        Text {
+                            text: root.data.pace == 0 ? I18n.t("montaje.paceNaturalHint") : I18n.t("montaje.paceBriskHint");
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("montaje.flash");
+                    stacked: root.narrow;
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        ChipRow {
+                            options: [
+                                { label: I18n.t("montaje.flashOn"), ratio: 0 },
+                                { label: I18n.t("montaje.flashOff"), ratio: 0 },
+                            ];
+                            current: root.data.flash;
+                            changed(index) => { root.choice-changed("flash", index); }
+                        }
+                        Text {
+                            text: root.data.flash == 0 ? I18n.t("montaje.flashOnHint") : I18n.t("montaje.flashOffHint");
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("montaje.brand");
+                    stacked: root.narrow;
+                    last: true;
+
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 14px;
+                        Select {
+                            width: 240px;
+                            options: root.data.brands;
+                            current: root.data.brand;
+                            // A template just saved is chosen from Rust.
+                            follows: true;
+                            changed(index) => { root.choice-changed("brand", index); }
+                        }
+                        if root.data.brand > 0: VerticalLayout {
+                            alignment: center;
+                            LinkButton {
+                                label: I18n.t("plantilla.edit");
+                                clicked => { root.action("brand-edit"); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            LinkButton {
+                                label: I18n.t("plantilla.new");
+                                clicked => { root.action("brand-new"); }
+                            }
                         }
                     }
                 }

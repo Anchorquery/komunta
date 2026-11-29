@@ -41,6 +41,18 @@ pub enum ModoMusica {
     Kit,
 }
 
+/// How a shot of another shape fills a frame far wider than itself, such
+/// as a vertical phone video in a square or 16:9 frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Encuadre {
+    /// Whole, over a blurred copy of itself filling the sides.
+    #[default]
+    FondoBorroso,
+    /// Cut above and below to cover the frame, keeping the face in it.
+    Llenar,
+}
+
 /// A kind of video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -78,6 +90,8 @@ pub struct Receta {
     pub ritmo: Ritmo,
     /// Emphasised captions flash one word huge before they show.
     pub gigante: bool,
+    /// How shots of another shape fill the frame.
+    pub encuadre: Encuadre,
 }
 
 impl Default for Receta {
@@ -99,6 +113,7 @@ impl Default for Receta {
             enfasis: 0.33,
             ritmo: Ritmo::Natural,
             gigante: true,
+            encuadre: Encuadre::FondoBorroso,
         }
     }
 }

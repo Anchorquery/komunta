@@ -25,7 +25,7 @@ use montaje::avance::{Avance, Parada};
 use montaje::entrada::Ritmo;
 use montaje::pedido;
 use montaje::proveedores::Proveedor;
-use montaje::receta::{self, ModoSubtitulos, Receta};
+use montaje::receta::{self, Encuadre, ModoSubtitulos, Receta};
 use montaje::{Datos, Encargo, Pedido};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -118,6 +118,9 @@ pub struct MontajePane {
     pace: i32,
     /// 0 emphasis opens with one large word, 1 it does not.
     flash: i32,
+    /// 0 a shot of another shape is fitted over a blur of itself, 1 it is
+    /// cut to fill the frame.
+    framing: i32,
     /// 0 as the kind of video has it, then script, voice, key phrases,
     /// none.
     captions: i32,
@@ -160,6 +163,7 @@ impl Default for MontajePane {
             language: 0,
             pace: 0,
             flash: 0,
+            framing: 0,
             captions: 0,
             script: String::new(),
             busy: false,
@@ -260,6 +264,7 @@ impl MontajePane {
                     "language" => self.language = value.clamp(0, 2),
                     "pace" => self.pace = value.clamp(0, 1),
                     "flash" => self.flash = value.clamp(0, 1),
+                    "framing" => self.framing = value.clamp(0, 1),
                     "captions" => self.captions = value.clamp(0, 4),
                     "vertical" => self.vertical = value != 0,
                     "wide" => self.wide = value != 0,
@@ -397,6 +402,7 @@ impl MontajePane {
         self.request = encargo.peticion.clone();
         self.pace = i32::from(encargo.receta.ritmo == Ritmo::Agil);
         self.flash = i32::from(!encargo.receta.gigante);
+        self.framing = i32::from(encargo.receta.encuadre == Encuadre::Llenar);
         if !encargo.formatos.is_empty() {
             let has = |frame: &str| encargo.formatos.iter().any(|f| f == frame);
             self.vertical = has("vertical");
@@ -557,9 +563,15 @@ impl MontajePane {
         };
         let ritmo = if self.pace == 1 { Ritmo::Agil } else { Ritmo::Natural };
         let gigante = self.flash == 0;
+        let encuadre = if self.framing == 1 {
+            Encuadre::Llenar
+        } else {
+            Encuadre::FondoBorroso
+        };
         let fit = |mut recipe: Receta| {
             recipe.ritmo = ritmo;
             recipe.gigante = gigante;
+            recipe.encuadre = encuadre;
             recipe.formato = frames[0].clone();
             recipe.formatos_extra = frames[1..].to_vec();
             if let Some(modo) = modo {
@@ -734,6 +746,7 @@ impl MontajePane {
             language: self.language,
             pace: self.pace,
             flash: self.flash,
+            framing: self.framing,
             captions: self.captions,
             script: self.script.as_str().into(),
             script_note: self.script_note.as_str().into(),

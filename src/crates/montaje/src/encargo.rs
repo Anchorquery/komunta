@@ -112,6 +112,7 @@ impl Encargo {
             carpeta: proyecto.to_path_buf(),
             sondear: sondeo::sondear,
             gigante: self.receta.gigante,
+            encuadre: self.receta.encuadre,
         })
     }
 
@@ -365,6 +366,7 @@ mod tests {
             carpeta: std::env::temp_dir(),
             sondear: |_| None,
             gigante: true,
+            encuadre: Default::default(),
         };
         crate::construir_proyecto(&trabajo, &linea, &opciones).unwrap()
     }

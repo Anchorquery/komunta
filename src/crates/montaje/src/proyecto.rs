@@ -23,6 +23,7 @@ use crate::entrada::Trabajo;
 use crate::garabatos;
 use crate::kit::{EstiloTexto, Kit};
 use crate::linea::{Linea, Sub};
+use crate::receta::Encuadre;
 use crate::sondeo::Sondeo;
 
 /// A frame the montage is made in.
@@ -82,6 +83,8 @@ pub struct Opciones {
     pub sondear: fn(&Path) -> Option<Sondeo>,
     /// Emphasised captions flash one word huge before they show.
     pub gigante: bool,
+    /// How shots of another shape fill the frame.
+    pub encuadre: Encuadre,
 }
 
 /// The B&W look the engine's "bn" effect was: black and white with
@@ -369,7 +372,7 @@ fn linea_de_tiempo(
             }
         }
         clip.video_effects = efectos(&trozo.efecto);
-        encuadrar(&mut clip, tam, centro(&trozo.clip), frame);
+        encuadrar(&mut clip, tam, centro(&trozo.clip), frame, opciones.encuadre);
         clips.push((Capa::Voz, clip));
     }
 
@@ -401,7 +404,7 @@ fn linea_de_tiempo(
                 clip.blend = "screen".to_owned();
                 clip.opacity = kit.destello.clamp(0.0, 1.0);
                 clip.muted = Some(true);
-                encuadrar(&mut clip, tam, None, frame);
+                encuadrar(&mut clip, tam, None, frame, opciones.encuadre);
                 clips.push((Capa::Destello, clip));
                 t += largo;
             }
@@ -431,7 +434,7 @@ fn linea_de_tiempo(
             clip.muted = Some(true);
         }
         clip.video_effects = efectos(&recurso.efecto);
-        encuadrar(&mut clip, tam, centro(&recurso.clip), frame);
+        encuadrar(&mut clip, tam, centro(&recurso.clip), frame, opciones.encuadre);
         clips.push((Capa::Recursos, clip));
 
         if let Some(forma) = &recurso.garabato
@@ -664,7 +667,8 @@ fn tarjeta(
     let (media_id, tam) = bin.de_archivo(ids, ruta, media, sondeo);
     let mut clip = Clip::blank(ids.next("c"), "", kind, nombre, 0.0, duracion);
     clip.media_id = media_id;
-    encuadrar(&mut clip, tam, None, frame);
+    // A card is shown whole: its picture is the brand's.
+    encuadrar(&mut clip, tam, None, frame, Encuadre::FondoBorroso);
     if kit.fundido {
         let entrada = (FUNDIDO / duracion).min(0.3);
         clip.keys = vec![
@@ -856,13 +860,19 @@ fn garabato(
 /// Covers the frame and keeps the face in it: centred across, and at 40 %
 /// from the top when the picture is cut above and below - the engine's
 /// `vf_encuadre`. A picture far taller than the frame is fitted whole
-/// over a blurred copy of itself.
-fn encuadrar(clip: &mut Clip, tam: (f64, f64), centro: Option<(f64, f64)>, frame: (f64, f64)) {
+/// over a blurred copy of itself, unless `encuadre` asks to fill.
+fn encuadrar(
+    clip: &mut Clip,
+    tam: (f64, f64),
+    centro: Option<(f64, f64)>,
+    frame: (f64, f64),
+    encuadre: Encuadre,
+) {
     let ((sw, sh), (w, h)) = (tam, frame);
     if sw <= 0.0 || sh <= 0.0 {
         return;
     }
-    if (sw / sh) / (w / h) < 0.6 {
+    if encuadre == Encuadre::FondoBorroso && (sw / sh) / (w / h) < 0.6 {
         clip.background = Some(Background::Blur {
             amount: Background::DEFAULT_BLUR,
         });
@@ -909,6 +919,7 @@ mod tests {
             (1920.0, 1080.0),
             Some((0.25, 0.5)),
             (1080.0, 1920.0),
+            Encuadre::FondoBorroso,
         );
         // Covering a 9:16 frame with 16:9 takes (16/9)^2 the fitted size.
         assert!((clip.scale - (16.0f64 / 9.0).powi(2)).abs() < 1e-3);
@@ -925,6 +936,7 @@ mod tests {
             (2160.0, 3840.0),
             Some((0.1, 0.1)),
             (1080.0, 1920.0),
+            Encuadre::FondoBorroso,
         );
         assert_eq!(clip.scale, 1.0);
         assert_eq!((clip.offset_x, clip.offset_y), (0.0, 0.0));
@@ -933,9 +945,33 @@ mod tests {
     #[test]
     fn a_tall_shot_in_a_wide_frame_is_fitted_over_a_blur() {
         let mut clip = Clip::blank("c1", "T1", ClipKind::Video, "x", 0.0, 1.0);
-        encuadrar(&mut clip, (1080.0, 1920.0), None, (1920.0, 1080.0));
+        encuadrar(
+            &mut clip,
+            (1080.0, 1920.0),
+            None,
+            (1920.0, 1080.0),
+            Encuadre::FondoBorroso,
+        );
         assert_eq!(clip.scale, 1.0);
         assert!(matches!(clip.background, Some(Background::Blur { .. })));
+    }
+
+    #[test]
+    fn filling_a_square_with_a_tall_shot_crops_it_around_the_face() {
+        let mut clip = Clip::blank("c1", "T1", ClipKind::Video, "x", 0.0, 1.0);
+        encuadrar(
+            &mut clip,
+            (1080.0, 1920.0),
+            Some((0.5, 0.3)),
+            (1080.0, 1080.0),
+            Encuadre::Llenar,
+        );
+        assert!(clip.background.is_none());
+        // Covering a square with 9:16 takes 16/9 the fitted size.
+        assert!((clip.scale - 16.0 / 9.0).abs() < 1e-3);
+        assert_eq!(clip.offset_x, 0.0);
+        // A face high in the picture moves it down.
+        assert!(clip.offset_y > 0.0);
     }
 
     fn enfasis(texto: &str, destello: Option<&str>) -> Sub {
