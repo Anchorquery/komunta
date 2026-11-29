@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::Error;
-use crate::entrada::{ClipAnalisis, Palabra, Trabajo};
+use crate::entrada::{ClipAnalisis, Palabra, Ritmo, Trabajo};
 
 /// Air before each piece of speech.
 pub const ACOLCHADO_INI: f64 = 0.08;
@@ -19,6 +19,12 @@ pub const SILENCIO_MAX: f64 = 0.6;
 pub const SILENCIO_QUEDA: f64 = 0.25;
 /// The shortest shot or B-roll worth showing.
 pub const DUR_MIN_PLANO: f64 = 0.8;
+/// The shortest time a caption's words stay on screen.
+pub const LECTURA_MIN: f64 = 0.9;
+/// How long an emphasised caption's words wait for its flash.
+pub const RETRASO_ENFASIS: f64 = 0.45;
+/// The most a caption gives up to a neighbour too short to read.
+const PRESTAMO_MAX: f64 = 0.4;
 
 /// A piece of a source placed on the voice line.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -50,6 +56,8 @@ pub struct Trozo {
 /// A caption with its times worked out.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Sub {
+    /// Its index in the plan's captions (the first, when two were joined).
+    pub indice: usize,
     /// The words.
     pub texto: String,
     /// "normal", "enfasis" or "clave".
@@ -64,6 +72,33 @@ pub struct Sub {
     pub apilar: Option<String>,
     /// Each new line of the pile goes above the last.
     pub apilar_arriba: bool,
+    /// The word an emphasised caption shows huge, when the plan chose one.
+    pub destello: Option<String>,
+}
+
+impl Sub {
+    /// How long after its start the words show: an emphasised caption
+    /// waits for its flash, less when it is short.
+    pub fn retraso(&self) -> f64 {
+        if self.estilo == "enfasis" {
+            RETRASO_ENFASIS.min((self.fin - self.ini - LECTURA_MIN).max(0.0))
+        } else {
+            0.0
+        }
+    }
+
+    /// How long its words are on screen.
+    pub fn visible(&self) -> f64 {
+        self.fin - self.ini - self.retraso()
+    }
+
+    /// Time it can give a neighbour and still be read.
+    fn de_sobra(&self) -> f64 {
+        if self.apilar.is_some() {
+            return 0.0;
+        }
+        (self.fin - self.ini - LECTURA_MIN).clamp(0.0, PRESTAMO_MAX)
+    }
 }
 
 /// B-roll with its times worked out.
@@ -121,13 +156,83 @@ pub struct Linea {
 /// timeline start).
 type Mapa = Vec<Vec<(f64, f64, f64)>>;
 
+/// What the cut of a take listens to besides its words: where the voice
+/// detector hears speech, and how tight the montage cuts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Corte<'a> {
+    /// Speech as the voice detector hears it, `[start, end]`.
+    pub voz: &'a [[f64; 2]],
+    /// How short the pauses are left.
+    pub ritmo: Ritmo,
+}
+
+impl<'a> Corte<'a> {
+    /// The cut of clip `c`'s takes under `ritmo`.
+    pub fn de(c: &'a ClipAnalisis, ritmo: Ritmo) -> Corte<'a> {
+        Corte {
+            voz: c.voz.as_deref().unwrap_or_default(),
+            ritmo,
+        }
+    }
+}
+
+impl Ritmo {
+    /// The longest pause left as it is, what a longer one is squeezed to,
+    /// and the air after the last word.
+    fn pausas(self) -> (f64, f64, f64) {
+        match self {
+            Ritmo::Natural => (SILENCIO_MAX, SILENCIO_QUEDA, ACOLCHADO_FIN),
+            Ritmo::Agil => (0.3, 0.12, 0.12),
+        }
+    }
+}
+
+/// The voice detector's stretches with the seams between them closed: it
+/// cuts one sentence into pieces that touch.
+fn juntar(voz: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut tramos: Vec<[f64; 2]> = voz.iter().copied().filter(|[a, b]| b > a).collect();
+    tramos.sort_by(|x, y| x[0].total_cmp(&y[0]));
+    let mut juntos: Vec<[f64; 2]> = Vec::new();
+    for [a, b] in tramos {
+        match juntos.last_mut() {
+            Some(ultimo) if a - ultimo[1] < 0.15 => ultimo[1] = ultimo[1].max(b),
+            _ => juntos.push([a, b]),
+        }
+    }
+    juntos
+}
+
+/// Where the speech of word `p` really ends. The transcription often
+/// stretches the word before a silence over the silence; the voice
+/// detector hears where it stops. Only when what comes next (`siguiente`,
+/// the next kept word) starts after that silence: inside a sentence the
+/// words' own times are kept.
+fn fin_hablado(p: &Palabra, siguiente: Option<f64>, voz: &[[f64; 2]]) -> f64 {
+    let Some([_, fin_voz]) = voz
+        .iter()
+        .copied()
+        .find(|[a, b]| *a - 0.1 <= p.ini && p.ini < *b)
+    else {
+        return p.fin;
+    };
+    let estirada = p.fin > fin_voz + 0.05;
+    let callada = siguiente.is_none_or(|s| s >= fin_voz + 0.3);
+    if estirada && callada {
+        fin_voz.max(p.ini + 0.15)
+    } else {
+        p.fin
+    }
+}
+
 /// The source intervals kept from a take, padded and with long pauses
-/// squeezed.
+/// squeezed; the end of speech before a pause is the one the voice
+/// detector heard (see [`fin_hablado`]).
 pub fn trozos_de_toma(
     palabras: &[Palabra],
     desde: usize,
     hasta: usize,
     quitar: &[[usize; 2]],
+    corte: Corte,
 ) -> Vec<(f64, f64)> {
     let fuera: HashSet<usize> = quitar.iter().flat_map(|[a, b]| *a..=*b).collect();
     let fin_rango = (hasta + 1).min(palabras.len());
@@ -140,24 +245,27 @@ pub fn trozos_de_toma(
     let Some(primera) = utiles.first() else {
         return Vec::new();
     };
+    let voz = juntar(corte.voz);
+    let (pausa_max, pausa_queda, cola) = corte.ritmo.pausas();
+    let fin_de = |n: usize| fin_hablado(utiles[n], utiles.get(n + 1).map(|q| q.ini), &voz);
     let mut trozos = Vec::new();
     let mut ini = primera.ini - ACOLCHADO_INI;
-    let mut ant = *primera;
-    for p in &utiles[1..] {
-        let hueco = p.ini - ant.fin;
+    for n in 1..utiles.len() {
+        let (ant, p) = (utiles[n - 1], utiles[n]);
+        let fin_ant = fin_de(n - 1);
+        let hueco = p.ini - fin_ant;
         let salto = p.i != ant.i + 1;
-        if salto || hueco > SILENCIO_MAX {
-            let corte = if hueco > SILENCIO_MAX {
-                SILENCIO_QUEDA / 2.0
+        if salto || hueco > pausa_max {
+            let corte = if hueco > pausa_max {
+                pausa_queda / 2.0
             } else {
                 0.03
             };
-            trozos.push((ini, ant.fin + corte));
+            trozos.push((ini, fin_ant + corte));
             ini = p.ini - corte;
         }
-        ant = p;
     }
-    trozos.push((ini, ant.fin + ACOLCHADO_FIN));
+    trozos.push((ini, fin_de(utiles.len() - 1) + cola));
     trozos.into_iter().map(|(a, b)| (a.max(0.0), b)).collect()
 }
 
@@ -289,7 +397,8 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
         }
         let c = clip(&toma.clip)?;
         let (desde, hasta) = (toma.desde.unwrap_or(0), toma.hasta.unwrap_or(0));
-        for (a, b) in trozos_de_toma(palabras_de(&toma.clip)?, desde, hasta, &toma.quitar) {
+        let corte = Corte::de(c, trabajo.ritmo);
+        for (a, b) in trozos_de_toma(palabras_de(&toma.clip)?, desde, hasta, &toma.quitar, corte) {
             let b = b.min(c.duracion);
             trozos.push(Trozo {
                 clip: toma.clip.clone(),
@@ -343,7 +452,7 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
     };
 
     let mut subs = Vec::new();
-    for s in &plan.subtitulos {
+    for (indice, s) in plan.subtitulos.iter().enumerate() {
         let (ini, fin) = match (s.desde, s.hasta) {
             (Some(desde), Some(hasta)) => {
                 (tiempo(s.toma, desde, true)?, tiempo(s.toma, hasta, false)?)
@@ -359,6 +468,7 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
             }
         };
         subs.push(Sub {
+            indice,
             texto: s.texto.clone(),
             estilo: s.estilo.clone().unwrap_or_else(|| "normal".to_owned()),
             posicion: s.posicion.clone().unwrap_or_else(|| "auto".to_owned()),
@@ -366,6 +476,7 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
             fin: fin.max(ini + 0.8),
             apilar: grupo(s.apilar.as_ref()),
             apilar_arriba: s.apilar_hacia.as_deref() == Some("arriba"),
+            destello: s.destello.clone(),
         });
     }
     // No short gaps and no overlaps between captions.
@@ -435,6 +546,10 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
         })
         .collect();
 
+    // B-roll anchored to a caption has its place: now the captions too
+    // short to read can borrow time or join a neighbour.
+    legibles(&mut subs);
+
     let musica = musica.map(|(m, audio)| MusicaLinea {
         clip: audio.id.clone(),
         ruta: rutas
@@ -452,6 +567,65 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
         musica,
         duracion_voz,
     })
+}
+
+/// Every caption long enough to read ([`LECTURA_MIN`]). One too short
+/// takes the gap after it and some time of the next caption, then of the
+/// one before (each keeps enough to be read; the words drift from the
+/// voice by a few tenths at most); when that is not enough, it joins its
+/// neighbour. Piled captions stay as they are: they last as long as their
+/// pile.
+fn legibles(subs: &mut Vec<Sub>) {
+    let corto = |s: &Sub| s.apilar.is_none() && s.fin - s.ini < LECTURA_MIN - 1e-6;
+    let mut n = 0;
+    while n < subs.len() {
+        if !corto(&subs[n]) {
+            n += 1;
+            continue;
+        }
+        let falta = LECTURA_MIN - (subs[n].fin - subs[n].ini);
+        if let Some(siguiente) = subs.get(n + 1) {
+            let fin = (subs[n].fin + falta).min(siguiente.ini + siguiente.de_sobra());
+            if fin > subs[n].fin {
+                subs[n].fin = fin;
+                subs[n + 1].ini = subs[n + 1].ini.max(fin);
+            }
+        }
+        let falta = LECTURA_MIN - (subs[n].fin - subs[n].ini);
+        if falta > 0.0 && n > 0 {
+            let anterior = &subs[n - 1];
+            let ini = (subs[n].ini - falta)
+                .max(anterior.fin - anterior.de_sobra())
+                .max(0.0);
+            if ini < subs[n].ini {
+                subs[n].ini = ini;
+                subs[n - 1].fin = subs[n - 1].fin.min(ini);
+            }
+        }
+        if !corto(&subs[n]) {
+            n += 1;
+            continue;
+        }
+        // Still too short: one caption with its neighbour, the next one
+        // when it is not piled, the one before otherwise.
+        let con = if subs.get(n + 1).is_some_and(|s| s.apilar.is_none()) {
+            n + 1
+        } else if n > 0 && subs[n - 1].apilar.is_none() {
+            n - 1
+        } else {
+            n += 1;
+            continue;
+        };
+        let (a, b) = (n.min(con), n.max(con));
+        let segundo = subs.remove(b);
+        let primero = &mut subs[a];
+        primero.texto = format!("{} {}", primero.texto.trim(), segundo.texto.trim());
+        primero.fin = primero.fin.max(segundo.fin);
+        if primero.estilo != segundo.estilo {
+            primero.estilo = "normal".to_owned();
+        }
+        n = a;
+    }
 }
 
 #[cfg(test)]
@@ -474,7 +648,7 @@ mod tests {
     #[test]
     fn a_take_is_padded_at_both_ends() {
         let p = palabras(&[(1.0, 1.4), (1.5, 1.9)]);
-        let trozos = trozos_de_toma(&p, 0, 1, &[]);
+        let trozos = trozos_de_toma(&p, 0, 1, &[], Corte::default());
         assert_eq!(trozos.len(), 1);
         assert!((trozos[0].0 - 0.92).abs() < 1e-9);
         assert!((trozos[0].1 - 2.08).abs() < 1e-9);
@@ -483,7 +657,7 @@ mod tests {
     #[test]
     fn a_long_pause_is_squeezed() {
         let p = palabras(&[(1.0, 1.4), (3.0, 3.4)]);
-        let trozos = trozos_de_toma(&p, 0, 1, &[]);
+        let trozos = trozos_de_toma(&p, 0, 1, &[], Corte::default());
         assert_eq!(trozos.len(), 2);
         assert!((trozos[0].1 - 1.525).abs() < 1e-9);
         assert!((trozos[1].0 - 2.875).abs() < 1e-9);
@@ -492,7 +666,7 @@ mod tests {
     #[test]
     fn removed_words_split_the_take() {
         let p = palabras(&[(1.0, 1.2), (1.3, 1.5), (1.6, 1.8)]);
-        let trozos = trozos_de_toma(&p, 0, 2, &[[1, 1]]);
+        let trozos = trozos_de_toma(&p, 0, 2, &[[1, 1]], Corte::default());
         assert_eq!(trozos.len(), 2);
         assert!((trozos[0].1 - 1.23).abs() < 1e-9);
         assert!((trozos[1].0 - 1.57).abs() < 1e-9);
@@ -501,7 +675,102 @@ mod tests {
     #[test]
     fn the_first_pad_never_goes_before_zero() {
         let p = palabras(&[(0.02, 0.4)]);
-        assert_eq!(trozos_de_toma(&p, 0, 0, &[])[0].0, 0.0);
+        assert_eq!(trozos_de_toma(&p, 0, 0, &[], Corte::default())[0].0, 0.0);
+    }
+
+    #[test]
+    fn a_last_word_stretched_over_silence_ends_where_the_voice_does() {
+        // "percibe." runs to 8.9 s in the transcript; the voice stops at 8.3.
+        let p = palabras(&[(7.0, 7.24), (7.24, 8.9)]);
+        let voz = [[5.3, 8.3]];
+        let corte = Corte { voz: &voz, ..Corte::default() };
+        let trozos = trozos_de_toma(&p, 0, 1, &[], corte);
+        assert!((trozos[0].1 - (8.3 + ACOLCHADO_FIN)).abs() < 1e-9, "{trozos:?}");
+    }
+
+    #[test]
+    fn a_word_before_a_long_silence_ends_with_the_voice() {
+        // "Porque" 0.34-1.42, the voice gone at 0.91, the rest from 3.47.
+        let p = palabras(&[(0.34, 1.42), (3.47, 3.79)]);
+        let voz = [[0.0, 0.91], [2.96, 7.73]];
+        let corte = Corte { voz: &voz, ..Corte::default() };
+        let trozos = trozos_de_toma(&p, 0, 1, &[], corte);
+        assert!(
+            (trozos[0].1 - (0.91 + SILENCIO_QUEDA / 2.0)).abs() < 1e-9,
+            "{trozos:?}"
+        );
+    }
+
+    #[test]
+    fn inside_a_sentence_the_words_keep_their_times() {
+        // The detector's pieces touch: one sentence; and a word followed
+        // at once by the next is not cut short.
+        let p = palabras(&[(3.0, 3.72), (3.72, 3.94), (3.94, 4.2)]);
+        let voz = [[1.0, 3.76], [3.76, 5.3]];
+        let corte = Corte { voz: &voz, ..Corte::default() };
+        assert_eq!(trozos_de_toma(&p, 0, 2, &[], corte).len(), 1);
+        let suelta = [[1.0, 3.76], [4.5, 5.3]];
+        let corte = Corte { voz: &suelta, ..Corte::default() };
+        let trozos = trozos_de_toma(&p, 0, 2, &[], corte);
+        assert!((trozos.last().unwrap().1 - (4.2 + ACOLCHADO_FIN)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_brisk_pace_squeezes_shorter_pauses() {
+        let p = palabras(&[(1.0, 1.4), (1.85, 2.2)]);
+        assert_eq!(trozos_de_toma(&p, 0, 1, &[], Corte::default()).len(), 1);
+        let agil = Corte { ritmo: Ritmo::Agil, ..Corte::default() };
+        let trozos = trozos_de_toma(&p, 0, 1, &[], agil);
+        assert_eq!(trozos.len(), 2);
+        assert!(trozos[1].0 - trozos[0].1 > 0.1, "{trozos:?}");
+    }
+
+    fn sub(indice: usize, ini: f64, fin: f64, estilo: &str) -> Sub {
+        Sub {
+            indice,
+            texto: format!("s{indice}"),
+            estilo: estilo.to_owned(),
+            posicion: "auto".to_owned(),
+            ini,
+            fin,
+            apilar: None,
+            apilar_arriba: false,
+            destello: None,
+        }
+    }
+
+    #[test]
+    fn a_short_caption_borrows_time_from_the_next() {
+        let mut subs = vec![sub(0, 0.0, 0.5, "normal"), sub(1, 0.5, 3.0, "normal")];
+        legibles(&mut subs);
+        assert!((subs[0].fin - LECTURA_MIN).abs() < 1e-9, "{subs:?}");
+        assert!((subs[1].ini - LECTURA_MIN).abs() < 1e-9);
+        assert!(subs.iter().all(|s| s.visible() >= LECTURA_MIN - 1e-9));
+    }
+
+    #[test]
+    fn a_caption_with_no_time_to_borrow_joins_its_neighbour() {
+        let mut subs = vec![
+            sub(0, 0.0, 0.9, "normal"),
+            sub(1, 0.9, 1.2, "enfasis"),
+            sub(2, 1.2, 2.1, "normal"),
+        ];
+        legibles(&mut subs);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[0].texto, "s0");
+        assert_eq!((subs[1].indice, subs[1].texto.as_str()), (1, "s1 s2"));
+        assert_eq!(subs[1].estilo, "normal");
+        assert!(subs.iter().all(|s| s.visible() >= LECTURA_MIN - 1e-9));
+    }
+
+    #[test]
+    fn a_short_emphasis_shows_its_words_sooner() {
+        let corta = sub(0, 0.0, 1.0, "enfasis");
+        assert!((corta.retraso() - 0.1).abs() < 1e-9);
+        assert!((corta.visible() - LECTURA_MIN).abs() < 1e-9);
+        let larga = sub(0, 0.0, 2.0, "enfasis");
+        assert_eq!(larga.retraso(), RETRASO_ENFASIS);
+        assert_eq!(sub(0, 0.0, 2.0, "normal").retraso(), 0.0);
     }
 
     #[test]

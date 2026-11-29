@@ -20,6 +20,10 @@ export component Select inherits Rectangle {
     /// the list to compare.
     in property <[string]> details;
     in-out property <int> current;
+    /// The caller keeps `current` and answers `changed` by setting it: a
+    /// pick then leaves `current` to the caller instead of writing it here,
+    /// which would cut it off from what the caller sets later.
+    in property <bool> follows: false;
     in property <string> placeholder: "Select";
     /// leading adornment on the trigger
     in property <Glyph> glyph: Glyph.none;
@@ -137,7 +141,9 @@ export component Select inherits Rectangle {
 
     function commit(index: int) {
         if (index >= 0 && index < root.options.length && !root.off(index)) {
-            root.current = index;
+            if (!root.follows) {
+                root.current = index;
+            }
             root.changed(index);
         }
         list.close();

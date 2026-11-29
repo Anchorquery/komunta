@@ -10674,6 +10674,7 @@ impl Studio {
         });
         app.set_start(self.start.data());
         app.set_montaje(self.montaje.data(self));
+        app.set_plantilla(self.montaje.plantilla.data());
         app.set_montaje_settings(self.montaje.settings_data(self));
         self.guion.publish(app);
         self.asistente.publish(app);

@@ -22,6 +22,7 @@ use std::sync::Once;
 
 use concat_project::Project;
 use montaje::avance::{Avance, Parada};
+use montaje::entrada::Ritmo;
 use montaje::pedido;
 use montaje::proveedores::Proveedor;
 use montaje::receta::{self, ModoSubtitulos, Receta};
@@ -33,6 +34,7 @@ use crate::panes::Msg;
 use crate::panes::montaje_ajustes::AjustesIa;
 use crate::panes::montaje_analisis;
 use crate::panes::montaje_corrida::Corrida;
+use crate::panes::plantilla::{PlantillaMsg, PlantillaPane};
 use crate::platform;
 use crate::studio::{Studio, home_folder};
 use crate::ui::{App, GuionPanel, MontajeData, MontajeSettingsData, PaneKind};
@@ -59,6 +61,8 @@ pub enum MontajeMsg {
     Action(String),
     /// A picker answered: which field, and the path.
     Chosen(String, PathBuf),
+    /// The brand template sheet over the wizard.
+    Plantilla(PlantillaMsg),
     /// Montage the open project as the sheet, or New project, has it.
     Run,
     /// The run reported a step.
@@ -103,11 +107,17 @@ pub struct MontajePane {
     vertical: bool,
     wide: bool,
     square: bool,
-    /// The brand kits; the sheet lists "no brand" before them.
+    /// The brand kits, by folder; the sheet lists "no brand" before them.
     brands: Vec<String>,
+    /// What the list shows for each of `brands`: the kit's own name.
+    brand_names: Vec<String>,
     /// 0 for no brand, otherwise one past the index into `brands`.
     brand: usize,
     language: i32,
+    /// 0 natural pauses, 1 brisk.
+    pace: i32,
+    /// 0 emphasis opens with one large word, 1 it does not.
+    flash: i32,
     /// 0 as the kind of video has it, then script, voice, key phrases,
     /// none.
     captions: i32,
@@ -124,6 +134,8 @@ pub struct MontajePane {
     ajustes: AjustesIa,
     /// The agent asked for a montage to start once its turn is over.
     correr_al_acabar: bool,
+    /// The brand template sheet, opened from beside the brand.
+    pub plantilla: PlantillaPane,
 }
 
 impl Default for MontajePane {
@@ -143,8 +155,11 @@ impl Default for MontajePane {
             wide: false,
             square: false,
             brands: Vec::new(),
+            brand_names: Vec::new(),
             brand: 0,
             language: 0,
+            pace: 0,
+            flash: 0,
             captions: 0,
             script: String::new(),
             busy: false,
@@ -156,6 +171,7 @@ impl Default for MontajePane {
             parada: Parada::default(),
             ajustes: AjustesIa::default(),
             correr_al_acabar: false,
+            plantilla: PlantillaPane::default(),
         }
     }
 }
@@ -179,7 +195,9 @@ pub fn datos(studio: &Studio) -> Datos {
             datos.carpeta.display()
         ),
         Ok(false) => {}
-        Err(error) => log::warn!("montaje: the Python engine's things were not brought over: {error}"),
+        Err(error) => {
+            log::warn!("montaje: the Python engine's things were not brought over: {error}")
+        }
     });
     datos
 }
@@ -240,14 +258,32 @@ impl MontajePane {
                     }
                     "brand" => self.brand = index.min(self.brands.len()),
                     "language" => self.language = value.clamp(0, 2),
+                    "pace" => self.pace = value.clamp(0, 1),
+                    "flash" => self.flash = value.clamp(0, 1),
                     "captions" => self.captions = value.clamp(0, 4),
                     "vertical" => self.vertical = value != 0,
                     "wide" => self.wide = value != 0,
                     "square" => self.square = value != 0,
+                    "processing" => {
+                        studio.prefs.montaje.ia.transcripcion_dispositivo =
+                            ["auto", "cpu", "gpu"].get(index).map(|id| (*id).to_owned());
+                        studio.prefs.save(&studio.host.dirs);
+                    }
                     _ => {}
                 }
             }
             MontajeMsg::Action(name) => self.action(&name, studio),
+            MontajeMsg::Plantilla(msg) => {
+                self.plantilla.update(msg, studio);
+                if let Some(id) = self.plantilla.take_saved() {
+                    self.load_brands(studio);
+                    self.brand = self
+                        .brands
+                        .iter()
+                        .position(|b| *b == id)
+                        .map_or(self.brand.min(self.brands.len()), |i| i + 1);
+                }
+            }
             MontajeMsg::Chosen(field, path) => {
                 let path = path.to_string_lossy().into_owned();
                 match field.as_str() {
@@ -329,8 +365,20 @@ impl MontajePane {
         self.recipe = id
             .and_then(|id| self.recipes.iter().position(|r| r.id == id))
             .unwrap_or(0);
-        self.brands = datos(studio).marcas();
+        self.load_brands(studio);
         self.brand = self.brand.min(self.brands.len());
+    }
+
+    /// Reads the brand kits again, with the names the list shows for them.
+    fn load_brands(&mut self, studio: &Studio) {
+        let datos = datos(studio);
+        let carpeta = datos.carpeta_marcas();
+        self.brands = datos.marcas();
+        self.brand_names = self
+            .brands
+            .iter()
+            .map(|id| montaje::plantilla::nombre_visible(&carpeta, id))
+            .collect();
     }
 
     /// The sheet as the project's last montage was asked for.
@@ -347,6 +395,8 @@ impl MontajePane {
             self.recipe = index;
         }
         self.request = encargo.peticion.clone();
+        self.pace = i32::from(encargo.receta.ritmo == Ritmo::Agil);
+        self.flash = i32::from(!encargo.receta.gigante);
         if !encargo.formatos.is_empty() {
             let has = |frame: &str| encargo.formatos.iter().any(|f| f == frame);
             self.vertical = has("vertical");
@@ -406,6 +456,12 @@ impl MontajePane {
                 );
             }
             "clear-script" => self.script.clear(),
+            "brand-new" => self.plantilla.open_new(datos(studio).carpeta_marcas()),
+            "brand-edit" => {
+                if let Some(id) = self.brand.checked_sub(1).and_then(|i| self.brands.get(i)) {
+                    self.plantilla.open_kit(datos(studio).carpeta_marcas(), id);
+                }
+            }
             "settings" => {
                 self.open = false;
                 studio.handle(Msg::Settings(crate::panes::settings::SettingsMsg::Open));
@@ -453,7 +509,10 @@ impl MontajePane {
     /// models.
     fn ready(&self, studio: &Studio) -> Result<(), String> {
         self.check_material()?;
-        self.models_missing(studio).map_or(Ok(()), Err)
+        self.models_missing(studio).map_or(Ok(()), Err)?;
+        let device =
+            crate::panes::montaje_ajustes::device_status(&studio.prefs.montaje.ia, self.idioma());
+        if device.ok { Ok(()) } else { Err(device.note) }
     }
 
     /// What to say when a whisper model the language asked for needs is
@@ -496,7 +555,11 @@ impl MontajePane {
             4 => Some(ModoSubtitulos::Ninguno),
             _ => None,
         };
+        let ritmo = if self.pace == 1 { Ritmo::Agil } else { Ritmo::Natural };
+        let gigante = self.flash == 0;
         let fit = |mut recipe: Receta| {
+            recipe.ritmo = ritmo;
+            recipe.gigante = gigante;
             recipe.formato = frames[0].clone();
             recipe.formatos_extra = frames[1..].to_vec();
             if let Some(modo) = modo {
@@ -586,7 +649,9 @@ impl MontajePane {
                     });
                 };
                 let listo = || {
-                    crate::host::on_ui(|studio, _, _| studio.handle(Msg::Montaje(MontajeMsg::Laying)));
+                    crate::host::on_ui(|studio, _, _| {
+                        studio.handle(Msg::Montaje(MontajeMsg::Laying))
+                    });
                 };
                 corrida.ejecutar(&pedido, avisar, listo)
             },
@@ -637,8 +702,10 @@ impl MontajePane {
             return MontajeData::default();
         }
         let models_missing = self.models_missing(studio);
+        let device =
+            crate::panes::montaje_ajustes::device_status(&studio.prefs.montaje.ia, self.idioma());
         let mut brands = vec![SharedString::from(t("montaje.noBrand"))];
-        brands.extend(self.brands.iter().map(|b| SharedString::from(b.as_str())));
+        brands.extend(self.brand_names.iter().map(|b| SharedString::from(b.as_str())));
         MontajeData {
             open: self.open,
             redo: self.redo,
@@ -665,11 +732,17 @@ impl MontajePane {
             brand: self.brand as i32,
             brands: ModelRc::new(VecModel::from(brands)),
             language: self.language,
+            pace: self.pace,
+            flash: self.flash,
             captions: self.captions,
             script: self.script.as_str().into(),
             script_note: self.script_note.as_str().into(),
             models_ok: models_missing.is_none(),
             models_note: models_missing.unwrap_or_default().into(),
+            processing: device.index,
+            processing_note: device.note.into(),
+            processing_ok: device.ok,
+            processing_warning: device.warning,
             busy: self.busy,
             error: self.error.as_str().into(),
         }

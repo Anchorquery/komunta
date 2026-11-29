@@ -27,6 +27,19 @@ export enum ExportPhase { idle, running, done, failed }
 
 export struct ExportData {
     open: bool,
+    /// The project's timelines with something on them: more than one
+    /// offers to write them all.
+    timelines: int,
+    /// Every timeline is written, one file each.
+    all: bool,
+    /// The captions go beside each file as a .srt.
+    srt: bool,
+    /// The open timeline has captions to write.
+    has-captions: bool,
+    /// The files a run of several writes; empty for one file.
+    batch: string,
+    /// How many files the finished run wrote.
+    done-count: int,
     /// the file name, without folder or extension
     name: string,
     /// the whole path, already shortened for display by whoever owns it
@@ -239,8 +252,54 @@ component DestinationSection inherits DialogSection {
 
     callback name-edited(name: string);
     callback browse();
+    callback all-changed(on: bool);
+    callback srt-changed(on: bool);
 
     title: I18n.t("export.destination");
+
+    // A montage brings a timeline per frame: all of them in one go, each
+    // file named after its own.
+    // The label at its full width: the dialog's fixed label column cuts
+    // these sentences short.
+    if root.data.timelines > 1: HorizontalLayout {
+        min-height: 28px;
+        spacing: 10px;
+        Text {
+            horizontal-stretch: 1;
+            text: I18n.t1("export.allFormats", "" + root.data.timelines);
+            color: Theme.fg-muted;
+            font-size: Theme.fs;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                checked: root.data.all;
+                toggled(on) => { root.all-changed(on); }
+            }
+        }
+    }
+
+    if root.data.has-captions: HorizontalLayout {
+        min-height: 28px;
+        spacing: 10px;
+        Text {
+            horizontal-stretch: 1;
+            text: I18n.t("export.srtToo");
+            color: Theme.fg-muted;
+            font-size: Theme.fs;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                checked: root.data.srt;
+                toggled(on) => { root.srt-changed(on); }
+            }
+        }
+    }
 
     DialogRow {
         Field {
@@ -259,10 +318,11 @@ component DestinationSection inherits DialogSection {
     // The whole path under the field rather than in it, so the part
     // you are editing is never the part that gets truncated away.
     Text {
-        text: root.data.path;
+        text: root.data.batch != "" ? root.data.batch : root.data.path;
         color: Theme.fg-dim;
         font-family: Theme.font-technical;
         font-size: Theme.fs-sm;
+        wrap: root.data.batch != "" ? word-wrap : no-wrap;
         overflow: elide;
     }
 }
@@ -485,7 +545,9 @@ component ExportFooter inherits VerticalLayout {
         }
 
         Text {
-            text: I18n.t1("export.exported", "\{root.data.done-size}");
+            text: root.data.done-count > 1
+                ? I18n.t1("export.exportedMany", "" + root.data.done-count)
+                : I18n.t1("export.exported", "\{root.data.done-size}");
             color: Theme.green;
             font-size: Theme.fs;
             font-weight: Theme.weight-title;
@@ -498,7 +560,7 @@ component ExportFooter inherits VerticalLayout {
         alignment: start;
 
         if !root.phone: Button {
-            label: I18n.t("export.showInFolder");
+            label: I18n.t("export.openFolder");
             glyph: Glyph.import;
             clicked => { root.reveal(); }
         }
@@ -567,6 +629,8 @@ export component ExportDialog inherits Rectangle {
     callback ten-bit-changed(on: bool);
     callback hdr-changed(on: bool);
     callback bitrate-changed(mbps: float);
+    callback all-changed(on: bool);
+    callback srt-changed(on: bool);
     callback begin();
     callback cancel();
     callback reveal();
@@ -728,6 +792,8 @@ export component ExportDialog inherits Rectangle {
                                 phone: root.phone;
                                 name-edited(name) => { root.name-edited(name); }
                                 browse => { root.browse(); }
+                                all-changed(on) => { root.all-changed(on); }
+                                srt-changed(on) => { root.srt-changed(on); }
                             }
                         }
 
@@ -788,6 +854,8 @@ export component ExportDialog inherits Rectangle {
                                 phone: root.phone;
                                 name-edited(name) => { root.name-edited(name); }
                                 browse => { root.browse(); }
+                                all-changed(on) => { root.all-changed(on); }
+                                srt-changed(on) => { root.srt-changed(on); }
                             }
                         }
                     }

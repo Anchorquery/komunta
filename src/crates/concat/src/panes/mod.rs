@@ -37,6 +37,7 @@ pub mod montaje_corrida;
 pub mod montaje_analisis;
 pub mod montaje_descripcion;
 pub mod montaje_plan;
+pub mod plantilla;
 pub mod pace;
 pub mod project;
 pub mod relink;

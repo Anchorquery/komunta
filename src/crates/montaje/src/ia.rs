@@ -21,7 +21,15 @@ pub const CEREBROS: [&str; 7] = [
 
 /// Who describes the clips to the planner: an API with its key, or a
 /// command-line AI on the subscription signed in, with none.
-pub const DESCRIPCIONES: [&str; 7] = ["auto", "google", "anthropic", "codex", "gemini_cli", "claude_code", "ninguno"];
+pub const DESCRIPCIONES: [&str; 7] = [
+    "auto",
+    "google",
+    "anthropic",
+    "codex",
+    "gemini_cli",
+    "claude_code",
+    "ninguno",
+];
 
 /// How hard Codex thinks: "" leaves it as Codex is set.
 pub const ESFUERZOS_CODEX: [&str; 5] = ["", "low", "medium", "high", "xhigh"];
@@ -72,9 +80,28 @@ pub struct Ia {
     pub transcripcion_es: Option<String>,
     /// The whisper that hears Basque, by its ggml id.
     pub transcripcion_eu: Option<String>,
+    /// "auto", "cpu" or "gpu" for montage and automatic captions.
+    pub transcripcion_dispositivo: Option<String>,
+    /// Whether the plan goes back to the planner once with what the
+    /// review finds that it can fix; None is yes.
+    pub segunda_pasada: Option<bool>,
 }
 
 impl Ia {
+    /// The plan is reviewed and corrected once by itself.
+    pub fn repasa(&self) -> bool {
+        self.segunda_pasada != Some(false)
+    }
+
+    /// Saved processing device; old and unknown settings mean automatic mode.
+    pub fn whisper_device(&self) -> &str {
+        match self.transcripcion_dispositivo.as_deref() {
+            Some("cpu") => "cpu",
+            Some("gpu") => "gpu",
+            _ => "auto",
+        }
+    }
+
     /// The whisper models that hear Spanish and Basque, by their ggml ids:
     /// the chosen ones, or [`WHISPER_ES`] and [`WHISPER_EU`].
     pub fn whisper(&self) -> (&str, &str) {
@@ -131,9 +158,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_settings_keep_automatic_processing_and_explicit_choices_are_persisted() {
+        let old: Ia = serde_json::from_str(r#"{"cerebro":"codex"}"#).unwrap();
+        assert_eq!(old.whisper_device(), "auto");
+        for choice in ["cpu", "gpu"] {
+            let chosen = Ia {
+                transcripcion_dispositivo: Some(choice.into()),
+                ..old.clone()
+            };
+            let restored: Ia =
+                serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+            assert_eq!(restored.whisper_device(), choice);
+            assert_eq!(restored.cerebro.as_deref(), Some("codex"));
+        }
+    }
+
+    #[test]
     fn nothing_chosen_changes_nothing() {
         assert!(Ia::default().cambios().is_empty());
-        assert_eq!(Ia::default().modelo(Proveedor::Anthropic), "claude-opus-5-5");
+        assert_eq!(
+            Ia::default().modelo(Proveedor::Anthropic),
+            "claude-opus-5-5"
+        );
     }
 
     #[test]
@@ -147,6 +193,8 @@ mod tests {
             esfuerzo_codex: Some("low".into()),
             transcripcion_es: Some("large-v3-turbo-q5_0".into()),
             transcripcion_eu: None,
+            transcripcion_dispositivo: None,
+            segunda_pasada: None,
         };
         assert_eq!(
             Value::Object(ia.cambios()),
@@ -169,7 +217,10 @@ mod tests {
             descripcion: Some("ninguno".into()),
             ..Ia::default()
         };
-        assert_eq!(Value::Object(ia.cambios()), json!({"descripcion.modo": "ninguno"}));
+        assert_eq!(
+            Value::Object(ia.cambios()),
+            json!({"descripcion.modo": "ninguno"})
+        );
     }
 
     #[test]

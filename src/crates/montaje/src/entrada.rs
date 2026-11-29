@@ -24,6 +24,9 @@ pub struct Plan {
     pub recursos: Vec<Recurso>,
     /// Background music, when the plan has one.
     pub musica: Option<Musica>,
+    /// What the AI left for a person to look at: a part of the script
+    /// with no recording, a caption it wrote itself, a doubt.
+    pub notas: Vec<String>,
 }
 
 /// A take: either words `desde..=hasta` of a transcribed clip, or a shot of
@@ -85,6 +88,20 @@ pub struct Subtitulo {
     pub apilar: Option<serde_json::Value>,
     /// "arriba" when each new line of a pile goes above the last.
     pub apilar_hacia: Option<String>,
+    /// For an emphasised caption, the one word shown huge behind it.
+    pub destello: Option<String>,
+    /// "ia" when the AI wrote the line itself rather than take it from
+    /// the captions document.
+    pub origen: Option<String>,
+}
+
+impl Subtitulo {
+    /// Whether the AI wrote it: it said so in "origen".
+    pub fn de_la_ia(&self) -> bool {
+        self.origen
+            .as_deref()
+            .is_some_and(|o| o.trim().eq_ignore_ascii_case("ia"))
+    }
 }
 
 /// A piece of B-roll, anchored to a caption, to a word of a take or to a
@@ -150,6 +167,9 @@ pub struct ClipAnalisis {
     pub transcripcion: Option<Transcripcion>,
     /// Centre of the main face, as fractions of the picture.
     pub encuadre: Option<Encuadre>,
+    /// Where the voice detector hears speech, `[start, end]` in seconds:
+    /// it knows better than the transcription where a last word ends.
+    pub voz: Option<Vec<[f64; 2]>>,
 }
 
 /// A clip's speech.
@@ -219,8 +239,22 @@ pub struct Inventario {
     pub imagenes: Vec<ImagenInventario>,
     /// Every usable audio file.
     pub audios: Vec<AudioInventario>,
+    /// The script and the captions documents, line by line.
+    pub documentos: Vec<Documento>,
     /// Files of the material that could not be used.
     pub descartados: Vec<Descartado>,
+}
+
+/// A document of the material, read into lines.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Documento {
+    /// Its name, without the extension.
+    pub id: String,
+    /// "guion" or "subtitulos".
+    pub rol: String,
+    /// Its paragraphs, in order.
+    pub lineas: Vec<String>,
 }
 
 /// A file set aside, and why.
@@ -288,17 +322,68 @@ pub struct Trabajo {
     pub analisis: Analisis,
     /// `inventario.json`.
     pub inventario: Inventario,
+    /// How tight the cuts are; the recipe sets it.
+    pub ritmo: Ritmo,
+}
+
+/// How tight a montage cuts the pauses of what is said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ritmo {
+    /// The speaker's own breathing room: only long pauses are squeezed.
+    #[default]
+    Natural,
+    /// Social-media pace: every pause is squeezed short.
+    Agil,
 }
 
 impl Trabajo {
+    /// Whether the AI wrote caption `s` in place of the captions document:
+    /// the material has one, and the AI said so or the line is in none of
+    /// its lines (case, punctuation and spacing aside). With no document
+    /// every caption is the AI's, and none is singled out.
+    pub fn subtitulo_de_la_ia(&self, s: &Subtitulo) -> bool {
+        let lineas: Vec<String> = self
+            .inventario
+            .documentos
+            .iter()
+            .filter(|d| d.rol == "subtitulos")
+            .flat_map(|d| d.lineas.iter().map(|l| palabras(l)))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lineas.is_empty() {
+            return false;
+        }
+        if s.de_la_ia() {
+            return true;
+        }
+        let texto = palabras(&s.texto);
+        !texto.is_empty()
+            && !lineas
+                .iter()
+                .any(|l| l.contains(texto.as_str()) || texto.contains(l.as_str()))
+    }
+
     /// Reads a job folder as the engine leaves it.
     pub fn leer(carpeta: &Path) -> Result<Trabajo, Error> {
         Ok(Trabajo {
             plan: leer_json(&carpeta.join("ia").join("plan.json"))?,
             analisis: leer_json(&carpeta.join("analisis.json"))?,
             inventario: leer_json(&carpeta.join("inventario.json"))?,
+            ritmo: Ritmo::default(),
         })
     }
+}
+
+/// A line's words in lower case, one space apart: what two writings of
+/// the same caption share.
+fn palabras(texto: &str) -> String {
+    texto
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn leer_json<T: DeserializeOwned>(ruta: &Path) -> Result<T, Error> {

@@ -110,6 +110,12 @@ Source: "..\icons\concat.ico"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Komunta"; Filename: "{app}\concat.exe"; IconFilename: "{app}\concat.ico"
 Name: "{autodesktop}\Komunta"; Filename: "{app}\concat.exe"; IconFilename: "{app}\concat.ico"; Tasks: desktopicon
+#if FileExists(Stage + "\PRIMER_ARRANQUE.html")
+Name: "{autoprograms}\Komunta - Primer arranque"; Filename: "{app}\PRIMER_ARRANQUE.html"
+#endif
 
 [Run]
+#if FileExists(Stage + "\PRIMER_ARRANQUE.html")
+Filename: "{app}\PRIMER_ARRANQUE.html"; Description: "Leer los pasos para preparar los modelos de Komunta"; Flags: shellexec postinstall skipifsilent unchecked
+#endif
 Filename: "{app}\concat.exe"; Description: "{cm:LaunchProgram,Komunta}"; Flags: nowait postinstall skipifsilent

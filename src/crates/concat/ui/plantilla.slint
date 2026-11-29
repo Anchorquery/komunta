@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Komunikia
+
+// A brand template: what a montage takes from a client every time - the
+// opening card before the first word, the closing card after the last,
+// whether they fade, the faces and sizes of the captions, their colours,
+// the warm flare and the music. It opens over the montage wizard, from
+// beside the brand it is chosen in.
+//
+// The state is Rust's (`panes::plantilla`), published whole as
+// `PlantillaData`; it answers through three callbacks by name, as the
+// wizard does.
+
+import { I18n } from "i18n.slint";
+import { Theme } from "theme/theme.slint";
+import { Modal } from "primitives/modal.slint";
+import { Glyph } from "icons.slint";
+import { Select } from "primitives/select.slint";
+import { Switch } from "inspector/controls.slint";
+import { PaneScroll } from "workspace/pane.slint";
+import { FormRow, LinkButton, PillButton, PlainInput } from "start.slint";
+
+export struct PlantillaData {
+    open: bool,
+    /// A kit being made rather than one being changed.
+    nueva: bool,
+    name: string,
+    /// The faces the kit can use: the shared ones and its own.
+    fonts: [string],
+    /// Each look's face, an index into `fonts`, and its size: ordinary,
+    /// emphasis, key phrase, the large flashed word.
+    font-normal: int,
+    font-emphasis: int,
+    font-key: int,
+    font-flash: int,
+    size-normal: string,
+    size-emphasis: string,
+    size-key: string,
+    size-flash: string,
+    color: string,
+    outline: string,
+    /// The two colours as they are drawn, or the field's own when what is
+    /// typed is not one.
+    color-swatch: color,
+    outline-swatch: color,
+    /// The cards and the music, as their file names; empty for none.
+    opening: string,
+    closing: string,
+    music: string,
+    /// Seconds a card that is a picture stays on.
+    seconds: string,
+    fade: bool,
+    /// 0 as Settings has it, 1 none, 2 soft, 3 medium, 4 strong.
+    flare: int,
+    /// What the last action came to, or why it failed.
+    note: string,
+    error: bool,
+}
+
+// A colour typed as #rrggbb, with what it draws beside it.
+component ColorField inherits HorizontalLayout {
+    in property <string> value;
+    in property <color> swatch;
+    callback edited(text: string);
+
+    spacing: 8px;
+    alignment: start;
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: Theme.r-xs;
+            background: root.swatch;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+        }
+    }
+
+    PlainInput {
+        width: 110px;
+        text: root.value;
+        edited(text) => { root.edited(text); }
+    }
+}
+
+// One caption look: its face and its size.
+component LookRow inherits HorizontalLayout {
+    in property <[string]> fonts;
+    in property <int> font;
+    in property <string> size;
+    callback font-changed(index: int);
+    callback size-edited(text: string);
+
+    spacing: 8px;
+
+    Select {
+        horizontal-stretch: 1;
+        options: root.fonts;
+        current: root.font;
+        changed(index) => { root.font-changed(index); }
+    }
+
+    PlainInput {
+        width: 70px;
+        text: root.size;
+        edited(text) => { root.size-edited(text); }
+    }
+}
+
+// A card or the music: the file the kit has, and the ways to change it.
+component FileRow inherits HorizontalLayout {
+    in property <string> file;
+    in property <string> none;
+    callback choose();
+    callback clear();
+
+    spacing: 12px;
+
+    Text {
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+        text: root.file != "" ? root.file : root.none;
+        color: root.file == "" ? Theme.fg-dim : Theme.fg;
+        font-family: root.file == "" ? Theme.font : Theme.font-technical;
+        font-size: Theme.fs;
+        overflow: elide;
+    }
+
+    if root.file != "": VerticalLayout {
+        alignment: center;
+        LinkButton {
+            label: I18n.t("montaje.remove");
+            clicked => { root.clear(); }
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        LinkButton {
+            label: I18n.t("start.choose");
+            clicked => { root.choose(); }
+        }
+    }
+}
+
+export component PlantillaDialog inherits Modal {
+    in property <PlantillaData> data;
+
+    /// "name", "size-normal", "size-emphasis", "size-key", "size-flash",
+    /// "color", "outline", "seconds".
+    callback text-edited(field: string, value: string);
+    /// "font-normal", "font-emphasis", "font-key", "font-flash", "flare",
+    /// and "fade" as 0 or 1.
+    callback choice-changed(field: string, value: int);
+    /// "choose-opening", "clear-opening", "choose-closing",
+    /// "clear-closing", "choose-music", "clear-music", "add-font",
+    /// "open-folder", "save", "close".
+    callback action(name: string);
+
+    property <bool> narrow: root.width < 680px;
+
+    open: root.data.open;
+    title: root.data.nueva ? I18n.t("plantilla.newTitle") : I18n.t("plantilla.editTitle");
+    glyph: Glyph.brush;
+    surface-width: Math.min(640px, root.width - 32px);
+    surface-height: Math.min(720px, root.height - 48px);
+
+    closed => { root.action("close"); }
+
+    VerticalLayout {
+        PaneScroll {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding-left: root.narrow ? 18px : 26px;
+                padding-right: root.narrow ? 18px : 26px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+
+                FormRow {
+                    label: I18n.upper("plantilla.name");
+                    stacked: root.narrow;
+                    PlainInput {
+                        text: root.data.name;
+                        placeholder: I18n.t("plantilla.namePlaceholder");
+                        edited(text) => { root.text-edited("name", text); }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.opening");
+                    stacked: root.narrow;
+                    VerticalLayout {
+                        spacing: 4px;
+                        FileRow {
+                            file: root.data.opening;
+                            none: I18n.t("plantilla.noOpening");
+                            choose => { root.action("choose-opening"); }
+                            clear => { root.action("clear-opening"); }
+                        }
+                        Text {
+                            text: I18n.t("plantilla.openingHint");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.closing");
+                    stacked: root.narrow;
+                    VerticalLayout {
+                        spacing: 4px;
+                        FileRow {
+                            file: root.data.closing;
+                            none: I18n.t("plantilla.noClosing");
+                            choose => { root.action("choose-closing"); }
+                            clear => { root.action("clear-closing"); }
+                        }
+                        Text {
+                            text: I18n.t("plantilla.closingHint");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.cards");
+                    stacked: root.narrow;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: I18n.t("plantilla.seconds");
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs;
+                            }
+                        }
+                        PlainInput {
+                            width: 70px;
+                            text: root.data.seconds;
+                            edited(text) => { root.text-edited("seconds", text); }
+                        }
+                        Rectangle { width: 12px; }
+                        VerticalLayout {
+                            alignment: center;
+                            Switch {
+                                checked: root.data.fade;
+                                toggled(on) => { root.choice-changed("fade", on ? 1 : 0); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: I18n.t("plantilla.fade");
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs;
+                            }
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.fonts");
+                    stacked: root.narrow;
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: I18n.t("plantilla.fontsHint");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                        for look[n] in [
+                            { label: I18n.t("plantilla.lookNormal"), field: "normal" },
+                            { label: I18n.t("plantilla.lookEmphasis"), field: "emphasis" },
+                            { label: I18n.t("plantilla.lookKey"), field: "key" },
+                            { label: I18n.t("plantilla.lookFlash"), field: "flash" },
+                        ]: VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: look.label;
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs-sm;
+                            }
+                            LookRow {
+                                fonts: root.data.fonts;
+                                font: n == 0 ? root.data.font-normal
+                                    : n == 1 ? root.data.font-emphasis
+                                    : n == 2 ? root.data.font-key
+                                    : root.data.font-flash;
+                                size: n == 0 ? root.data.size-normal
+                                    : n == 1 ? root.data.size-emphasis
+                                    : n == 2 ? root.data.size-key
+                                    : root.data.size-flash;
+                                font-changed(index) => { root.choice-changed("font-" + look.field, index); }
+                                size-edited(text) => { root.text-edited("size-" + look.field, text); }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            LinkButton {
+                                label: I18n.t("plantilla.addFont");
+                                clicked => { root.action("add-font"); }
+                            }
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.colors");
+                    stacked: root.narrow;
+                    HorizontalLayout {
+                        spacing: 18px;
+                        alignment: start;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: I18n.t("plantilla.fill");
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs-sm;
+                            }
+                            ColorField {
+                                value: root.data.color;
+                                swatch: root.data.color-swatch;
+                                edited(text) => { root.text-edited("color", text); }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: I18n.t("plantilla.outline");
+                                color: Theme.fg-muted;
+                                font-size: Theme.fs-sm;
+                            }
+                            ColorField {
+                                value: root.data.outline;
+                                swatch: root.data.outline-swatch;
+                                edited(text) => { root.text-edited("outline", text); }
+                            }
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.effects");
+                    stacked: root.narrow;
+                    VerticalLayout {
+                        spacing: 4px;
+                        Select {
+                            options: [
+                                I18n.t("plantilla.flareSettings"),
+                                I18n.t("plantilla.flareNone"),
+                                I18n.t("plantilla.flareSoft"),
+                                I18n.t("plantilla.flareMedium"),
+                                I18n.t("plantilla.flareStrong"),
+                            ];
+                            current: root.data.flare;
+                            changed(index) => { root.choice-changed("flare", index); }
+                        }
+                        Text {
+                            text: I18n.t("plantilla.flareHint");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("plantilla.music");
+                    stacked: root.narrow;
+                    last: true;
+                    FileRow {
+                        file: root.data.music;
+                        none: I18n.t("plantilla.noMusic");
+                        choose => { root.action("choose-music"); }
+                        clear => { root.action("clear-music"); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            padding-left: root.narrow ? 18px : 26px;
+            padding-right: root.narrow ? 18px : 26px;
+            padding-top: 14px;
+            padding-bottom: 18px;
+            spacing: 18px;
+
+            if !root.data.nueva: VerticalLayout {
+                alignment: center;
+                LinkButton {
+                    label: I18n.t("plantilla.openFolder");
+                    clicked => { root.action("open-folder"); }
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.data.note;
+                color: root.data.error ? Theme.danger : Theme.fg-dim;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            PillButton {
+                primary: true;
+                label: I18n.t("plantilla.save");
+                enabled: root.data.name != "";
+                clicked => { root.action("save"); }
+            }
+        }
+    }
+}

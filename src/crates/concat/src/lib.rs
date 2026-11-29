@@ -660,6 +660,23 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_montaje_action(on_window!(|state, name: SharedString| {
         state.handle(Msg::Montaje(MontajeMsg::Action(name.to_string())));
     }));
+    app.on_plantilla_text(on_window!(
+        |state, field: SharedString, value: SharedString| {
+            state.handle(Msg::Montaje(MontajeMsg::Plantilla(
+                crate::panes::plantilla::PlantillaMsg::Text(field.to_string(), value.to_string()),
+            )));
+        }
+    ));
+    app.on_plantilla_choice(on_window!(|state, field: SharedString, value: i32| {
+        state.handle(Msg::Montaje(MontajeMsg::Plantilla(
+            crate::panes::plantilla::PlantillaMsg::Choice(field.to_string(), value),
+        )));
+    }));
+    app.on_plantilla_action(on_window!(|state, name: SharedString| {
+        state.handle(Msg::Montaje(MontajeMsg::Plantilla(
+            crate::panes::plantilla::PlantillaMsg::Action(name.to_string()),
+        )));
+    }));
     app.on_montaje_setting_text(on_window!(
         |state, field: SharedString, value: SharedString| {
             state.handle(Msg::Montaje(MontajeMsg::SettingEdited(
@@ -706,6 +723,18 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     guion.on_apply(on_window!(|state| {
         state.handle(Msg::Guion(GuionMsg::Apply));
+    }));
+    guion.on_fix(on_window!(|state| {
+        state.handle(Msg::Guion(GuionMsg::Fix));
+    }));
+    guion.on_notes_toggled(on_window!(|state| {
+        state.handle(Msg::Guion(GuionMsg::NotesToggled));
+    }));
+    guion.on_note_reviewed(on_window!(|state, index: i32| {
+        state.handle(Msg::Guion(GuionMsg::NoteReviewed(index)));
+    }));
+    guion.on_ai_only_toggled(on_window!(|state| {
+        state.handle(Msg::Guion(GuionMsg::AiOnlyToggled));
     }));
     guion.on_guide_next(on_window!(|state| {
         state.handle(Msg::Guion(GuionMsg::GuideNext));
@@ -1974,6 +2003,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     app.on_export_hdr_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Export(ExportMsg::HdrChanged(on)));
+    }));
+    app.on_export_all_changed(on_window!(|state, on: bool| {
+        state.handle(Msg::Export(ExportMsg::AllChanged(on)));
+    }));
+    app.on_export_srt_changed(on_window!(|state, on: bool| {
+        state.handle(Msg::Export(ExportMsg::SrtChanged(on)));
     }));
     app.on_export_ten_bit_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Export(ExportMsg::TenBitChanged(on)));

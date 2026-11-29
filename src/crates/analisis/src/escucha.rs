@@ -55,7 +55,8 @@ pub enum Error {
 }
 
 /// The engine's opening line for Spanish (`transcripcion.prompt_es`).
-pub const PROMPT_CASTELLANO: &str = "Eh, pues, vale, bueno, o sea, este... Hoy quiero explicarte algo.";
+pub const PROMPT_CASTELLANO: &str =
+    "Eh, pues, vale, bueno, o sea, este... Hoy quiero explicarte algo.";
 
 /// The engine's opening line for Basque (`transcripcion.prompt_eu`).
 pub const PROMPT_EUSKERA: &str = "Ba, beno, eh, ba... Gaur zerbait azaldu nahi dizut.";
@@ -80,6 +81,7 @@ pub struct Modelos {
 /// whisper, with its models loaded as they are first needed and kept.
 pub struct Oido {
     modelos: Modelos,
+    dispositivo: concat_speech::processing::Selection,
     cargados: HashMap<PathBuf, WhisperContext>,
     detector: Option<WhisperVadContext>,
     hilos: usize,
@@ -104,11 +106,18 @@ struct Pasada {
 impl Pasada {
     /// A clip with no speech: nothing heard, and nothing sure of.
     fn muda(idioma: Idioma) -> Self {
-        Self { idioma, probabilidad: 0.0, segmentos: Vec::new() }
+        Self {
+            idioma,
+            probabilidad: 0.0,
+            segmentos: Vec::new(),
+        }
     }
 
     fn tramos(&self) -> Vec<Tramo> {
-        self.segmentos.iter().map(|segmento| tokens::tramo(segmento)).collect()
+        self.segmentos
+            .iter()
+            .map(|segmento| tokens::tramo(segmento))
+            .collect()
     }
 
     /// What was heard, with `mapa` taking the speech back to the clip.
@@ -125,14 +134,36 @@ impl Pasada {
 impl Oido {
     /// Ready to listen; nothing is loaded until it is first needed.
     pub fn new(modelos: Modelos) -> Result<Self, Error> {
-        concat_speech::transcribe::cpu_backend().map_err(Error::Cpu)?;
-        Ok(Self {
+        let paths: std::collections::BTreeSet<_> = [&modelos.castellano, &modelos.euskera]
+            .into_iter()
+            .collect();
+        let bytes = paths
+            .iter()
+            .filter_map(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.len())
+            .sum();
+        let required = concat_speech::processing::estimated_memory(bytes, paths.len());
+        let dispositivo = concat_speech::transcribe::hardware()
+            .and_then(|hardware| {
+                hardware.select(concat_speech::processing::Preference::Auto, required)
+            })
+            .map_err(Error::Cpu)?;
+        Ok(Self::with_device(modelos, dispositivo))
+    }
+
+    /// An explicit, resolved device choice for this entire analysis run.
+    pub fn with_device(
+        modelos: Modelos,
+        dispositivo: concat_speech::processing::Selection,
+    ) -> Self {
+        Self {
             modelos,
+            dispositivo,
             cargados: HashMap::new(),
             detector: None,
             hilos: hilos(),
             parada: Arc::default(),
-        })
+        }
     }
 
     /// Stops whisper where it stands once `parada` is raised: the clip
@@ -154,18 +185,29 @@ impl Oido {
         };
         let segmentos = detector.segments_from_samples(deteccion(pausa_ms), audio)?;
         Ok(segmentos
-            .map(|segmento| (f64::from(segmento.start) / 100.0, f64::from(segmento.end) / 100.0))
+            .map(|segmento| {
+                (
+                    f64::from(segmento.start) / 100.0,
+                    f64::from(segmento.end) / 100.0,
+                )
+            })
             .collect())
     }
 
     /// What is said in `audio` (16 kHz mono). With no `idioma`, whisper
     /// guesses it, and the guess says which models hear it
     /// ([`crate::idioma`]).
-    pub fn transcribir(&mut self, audio: &[f32], idioma: Option<&Idioma>) -> Result<Transcripcion, Error> {
+    pub fn transcribir(
+        &mut self,
+        audio: &[f32],
+        idioma: Option<&Idioma>,
+    ) -> Result<Transcripcion, Error> {
         let voz = self.tramos_de_voz(audio, PAUSA_RECORTE_MS)?;
         let (habla, mapa) = recorte::recortar(audio, &voz);
         let pasada = match idioma {
-            _ if habla.is_empty() => Pasada::muda(idioma.cloned().unwrap_or_else(Idioma::castellano)),
+            _ if habla.is_empty() => {
+                Pasada::muda(idioma.cloned().unwrap_or_else(Idioma::castellano))
+            }
             Some(idioma) => self.en_idioma(&habla, idioma)?,
             None => self.adivinando(&habla)?,
         };
@@ -204,30 +246,55 @@ impl Oido {
     /// The Basque or the Spanish model, with its opening line, ready to hear.
     fn oyente(&mut self, euskera: bool) -> Result<Oyente, Error> {
         let (ruta, prompt) = if euskera {
-            (self.modelos.euskera.clone(), self.modelos.prompt_euskera.clone())
+            (
+                self.modelos.euskera.clone(),
+                self.modelos.prompt_euskera.clone(),
+            )
         } else {
-            (self.modelos.castellano.clone(), self.modelos.prompt_castellano.clone())
+            (
+                self.modelos.castellano.clone(),
+                self.modelos.prompt_castellano.clone(),
+            )
         };
         let contexto = self.contexto(&ruta)?;
-        Ok(Oyente { estado: contexto.create_state()?, prompt, fin: contexto.token_eot() })
+        Ok(Oyente {
+            estado: contexto.create_state()?,
+            prompt,
+            fin: contexto.token_eot(),
+        })
     }
 
     /// One run over the clip's speech, in `idioma`.
-    fn pasada(&self, mut oyente: Oyente, habla: &[f32], idioma: Idioma, probabilidad: f64) -> Result<Pasada, Error> {
+    fn pasada(
+        &self,
+        mut oyente: Oyente,
+        habla: &[f32],
+        idioma: Idioma,
+        probabilidad: f64,
+    ) -> Result<Pasada, Error> {
         let mut parametros = parametros(idioma.codigo(), oyente.prompt.as_deref(), self.hilos);
         // SAFETY: `abort_when_set` reads the `AtomicBool` inside `parada`,
         // which `self` holds until `full` has returned.
         unsafe {
             parametros.set_abort_callback(Some(concat_speech::transcribe::abort_when_set));
-            parametros.set_abort_callback_user_data(Arc::as_ptr(&self.parada) as *mut std::ffi::c_void);
+            parametros
+                .set_abort_callback_user_data(Arc::as_ptr(&self.parada) as *mut std::ffi::c_void);
         }
         let oido = oyente.estado.full(parametros, habla);
         if self.parada.load(Ordering::Relaxed) {
             return Err(Error::Parado);
         }
         oido?;
-        let segmentos = oyente.estado.as_iter().map(|segmento| tokens_de(&segmento, oyente.fin)).collect();
-        Ok(Pasada { idioma, probabilidad, segmentos })
+        let segmentos = oyente
+            .estado
+            .as_iter()
+            .map(|segmento| tokens_de(&segmento, oyente.fin))
+            .collect();
+        Ok(Pasada {
+            idioma,
+            probabilidad,
+            segmentos,
+        })
     }
 
     fn contexto(&mut self, ruta: &Path) -> Result<&WhisperContext, Error> {
@@ -235,16 +302,24 @@ impl Oido {
             let mut parametros = WhisperContextParameters::default();
             // On the graphics card when ggml has one (a Vulkan module beside
             // the CPU ones); whisper-rs leaves it off unless built for one.
-            parametros.use_gpu(concat_speech::transcribe::gpu_backend().is_some());
+            parametros.use_gpu(self.dispositivo.use_gpu);
             if let Some(model_preset) = alineacion(ruta) {
                 parametros.dtw_parameters(DtwParameters {
                     mode: DtwMode::ModelPreset { model_preset },
                     ..DtwParameters::default()
                 });
             }
-            let contexto = WhisperContext::new_with_params(ruta, parametros)
-                .map_err(|error| Error::Modelo { ruta: ruta.to_owned(), motivo: error.to_string() })?;
-            log::info!("analisis: whisper model loaded from {}", ruta.display());
+            let contexto = WhisperContext::new_with_params(ruta, parametros).map_err(|error| {
+                Error::Modelo {
+                    ruta: ruta.to_owned(),
+                    motivo: error.to_string(),
+                }
+            })?;
+            log::info!(
+                "analisis: whisper model loaded from {} on {}",
+                ruta.display(),
+                self.dispositivo.name
+            );
             self.cargados.insert(ruta.to_owned(), contexto);
         }
         Ok(&self.cargados[ruta])
@@ -253,7 +328,11 @@ impl Oido {
 
 /// whisper's guess at the language, from the first thirty seconds, between
 /// Spanish and Basque ([`idioma::entre_los_dos`]), and how sure it is.
-fn adivinar(estado: &mut WhisperState, audio: &[f32], hilos: usize) -> Result<(Idioma, f64), Error> {
+fn adivinar(
+    estado: &mut WhisperState,
+    audio: &[f32],
+    hilos: usize,
+) -> Result<(Idioma, f64), Error> {
     estado.pcm_to_mel(audio, hilos)?;
     let (_, probabilidades) = estado.lang_detect(0, hilos)?;
     let de = |codigo: &str| {
@@ -267,7 +346,10 @@ fn adivinar(estado: &mut WhisperState, audio: &[f32], hilos: usize) -> Result<(I
 /// The engine's settings: beam of five, no temperature fallback, each
 /// window heard on its own, token times on.
 fn parametros<'a>(idioma: &'a str, prompt: Option<&str>, hilos: usize) -> FullParams<'a, 'a> {
-    let mut parametros = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
+    let mut parametros = FullParams::new(SamplingStrategy::BeamSearch {
+        beam_size: 5,
+        patience: -1.0,
+    });
     parametros.set_n_threads(hilos as i32);
     parametros.set_language(Some(idioma));
     parametros.set_temperature(0.0);
@@ -334,8 +416,10 @@ fn deteccion(pausa_ms: i32) -> WhisperVadParams {
 fn cargar_detector(ruta: &Path) -> Result<WhisperVadContext, Error> {
     let mut parametros = WhisperVadContextParams::new();
     parametros.set_n_threads(HILOS_VOZ);
-    WhisperVadContext::new(&ruta.to_string_lossy(), parametros)
-        .map_err(|error| Error::Modelo { ruta: ruta.to_owned(), motivo: error.to_string() })
+    WhisperVadContext::new(&ruta.to_string_lossy(), parametros).map_err(|error| Error::Modelo {
+        ruta: ruta.to_owned(),
+        motivo: error.to_string(),
+    })
 }
 
 fn tokens_de(segmento: &WhisperSegment<'_>, fin: WhisperTokenId) -> Vec<TokenOido> {

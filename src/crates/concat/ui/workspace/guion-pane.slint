@@ -19,7 +19,7 @@ import { I18n } from "../i18n.slint";
 import { Theme } from "../theme/theme.slint";
 import { Glyph, Icon } from "../icons.slint";
 import { IconButton } from "../primitives/panel.slint";
-import { Button, Field, Progress } from "../primitives/modal.slint";
+import { Button, CopyChip, Field, Progress } from "../primitives/modal.slint";
 import { Notice, PhaseRow } from "../montaje.slint";
 import { Pane, PaneHeader, PaneScroll } from "pane.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
@@ -48,6 +48,8 @@ export struct GuionChipData {
     text: string,
     /// Its style or its effect, dim beside it.
     note: string,
+    /// A caption the AI wrote itself: it is not in the captions document.
+    ai: bool,
 }
 
 /// One take.
@@ -74,14 +76,34 @@ export struct GuionWarningData {
     lines: [string],
     /// The AI could put it right on a second pass.
     fixable: bool,
+    /// A note of the AI someone marked as looked at.
+    reviewed: bool,
+    /// Its place among the AI's notes, for `note-reviewed`.
+    index: int,
 }
 
 export global GuionPanel {
+    /// About how many characters fit across the pane; 0 until it is laid
+    /// out. Kept here as well as sent with `resized`, for Rust to read when
+    /// the first report came before it was listening.
+    in-out property <int> columns;
     /// The open project was made by a montage, and its plan was found.
     in property <bool> linked;
     in property <[GuionBlockData]> blocks;
     /// What the quality check finds in the plan as edited.
     in property <[GuionWarningData]> warnings;
+    /// How many of them the AI could fix: "Corregir con IA" shows then.
+    in property <int> fixable-count;
+    /// The AI's notes that say the video is not whole, and the rest.
+    in property <[GuionWarningData]> important;
+    in property <[GuionWarningData]> notes;
+    /// The rest of the notes are unfolded.
+    in property <bool> notes-open;
+    /// Every note as plain text, for "Copiar".
+    in property <string> notes-text;
+    /// Captions the AI wrote itself, and whether only their takes show.
+    in property <int> ai-captions;
+    in property <bool> ai-only;
     /// "4 tomas · 0:42 · versión 2".
     in property <string> summary;
     /// There are edits not yet applied.
@@ -102,6 +124,12 @@ export global GuionPanel {
     /// Back to the plan as it was last applied.
     callback revert();
     callback apply();
+    /// "Corregir con IA": the fixable findings back to the AI, a new
+    /// version when its plan is better.
+    callback fix();
+    callback notes-toggled();
+    callback note-reviewed(index: int);
+    callback ai-only-toggled();
 
     /// A montage with AI is under way on this project.
     in property <bool> running;
@@ -171,6 +199,25 @@ component Label inherits Text {
     color: Theme.fg-dim;
     font-size: Theme.fs-xs;
     font-weight: Theme.weight-title;
+}
+
+// "IA" beside a caption the AI wrote itself.
+component AiBadge inherits Rectangle {
+    width: badge.preferred-width + 8px;
+    height: 16px;
+    border-radius: Theme.r-xs;
+    background: Theme.accent-soft;
+    border-width: 1px;
+    border-color: Theme.accent;
+
+    badge := Text {
+        text: I18n.t("guion.aiBadge");
+        color: Theme.accent;
+        font-size: Theme.fs-xs;
+        font-weight: Theme.weight-title;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
 }
 
 component Block inherits Rectangle {
@@ -282,6 +329,11 @@ component Block inherits Rectangle {
             for caption in root.block.captions: HorizontalLayout {
                 spacing: 6px;
 
+                if caption.ai: VerticalLayout {
+                    alignment: center;
+                    AiBadge { }
+                }
+
                 Field {
                     value: caption.text;
                     edited(text) => { GuionPanel.caption-edited(caption.index, text); }
@@ -348,19 +400,72 @@ component Block inherits Rectangle {
     }
 }
 
-// The quality check of the plan as it stands: what the team should look
-// at before applying it, the ones the AI could fix marked as such.
+// One finding or note: its lines, and what can be done about it.
+component WarningRow inherits HorizontalLayout {
+    in property <GuionWarningData> warning;
+    /// A note of the AI: it can be marked as looked at.
+    in property <bool> note;
+    in property <color> tint: Theme.fg;
+
+    spacing: 6px;
+
+    if root.note: VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.r-xs;
+            border-width: 1px;
+            border-color: root.warning.reviewed ? Theme.green : Theme.line-strong;
+            background: root.warning.reviewed ? Theme.green : Colors.transparent;
+            if root.warning.reviewed: Icon {
+                x: 2px;
+                y: 2px;
+                glyph: Glyph.check;
+                size: 12px;
+                tint: Theme.raised;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { GuionPanel.note-reviewed(root.warning.index); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 0px;
+
+        for line in root.warning.lines: Text {
+            text: line;
+            color: root.warning.reviewed ? Theme.fg-dim : root.tint;
+            font-size: Theme.fs-sm;
+        }
+
+        if root.warning.fixable: Text {
+            text: I18n.t("guion.reviewFixable");
+            color: Theme.fg-dim;
+            font-size: Theme.fs-xs;
+        }
+    }
+}
+
+// The quality check of the plan as it stands, then the AI's notes on it.
+// What to fix first, with "Corregir con IA" when the AI can; the notes
+// that say the video is not whole always in sight; the rest folded, each
+// one marked as looked at with a click, all of them copied with one.
 component Review inherits Rectangle {
-    in property <[GuionWarningData]> warnings;
+    property <bool> hallazgos: GuionPanel.warnings.length > 0;
+    property <int> total-notas: GuionPanel.important.length + GuionPanel.notes.length;
 
     border-radius: Theme.r;
-    background: root.warnings.length > 0 ? Theme.accent-soft : transparent;
+    background: root.hallazgos || GuionPanel.important.length > 0 ? Theme.accent-soft : transparent;
     border-width: 1px;
     border-color: Theme.line;
 
     VerticalLayout {
         padding: 10px;
-        spacing: 6px;
+        spacing: 8px;
 
         HorizontalLayout {
             spacing: 6px;
@@ -368,35 +473,138 @@ component Review inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Icon {
-                    glyph: root.warnings.length > 0 ? Glyph.info : Glyph.check;
+                    glyph: root.hallazgos ? Glyph.info : Glyph.check;
                     size: 12px;
-                    tint: root.warnings.length > 0 ? Theme.accent : Theme.fg-dim;
+                    tint: root.hallazgos ? Theme.accent : Theme.fg-dim;
                 }
             }
 
             Text {
                 horizontal-stretch: 1;
-                text: root.warnings.length > 0
-                    ? I18n.t1("guion.reviewCount", "" + root.warnings.length)
+                text: root.hallazgos
+                    ? I18n.t1("guion.reviewCount", "" + GuionPanel.warnings.length)
                     : I18n.t("guion.reviewClean");
-                color: root.warnings.length > 0 ? Theme.fg : Theme.fg-dim;
+                color: root.hallazgos ? Theme.fg : Theme.fg-dim;
                 font-size: Theme.fs-sm;
-                font-weight: root.warnings.length > 0 ? Theme.weight-title : 400;
+                font-weight: root.hallazgos ? Theme.weight-title : 400;
                 vertical-alignment: center;
+            }
+
+            if GuionPanel.fixable-count > 0: Button {
+                label: I18n.t("guion.fix");
+                tip: I18n.t("guion.fixTip");
+                glyph: Glyph.sparkle;
+                primary: true;
+                enabled: !GuionPanel.busy;
+                clicked => { GuionPanel.fix(); }
             }
         }
 
-        for warning in root.warnings: VerticalLayout {
-            for line in warning.lines: Text {
-                text: line;
-                color: Theme.fg;
-                font-size: Theme.fs-sm;
+        for warning in GuionPanel.warnings: WarningRow {
+            warning: warning;
+        }
+
+        // What the AI says is missing from the video: always in sight.
+        if GuionPanel.important.length > 0: VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        glyph: Glyph.info;
+                        size: 12px;
+                        tint: Theme.danger;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: I18n.t1("guion.important", "" + GuionPanel.important.length);
+                    color: Theme.danger;
+                    font-size: Theme.fs-sm;
+                    font-weight: Theme.weight-title;
+                    vertical-alignment: center;
+                }
             }
 
-            if warning.fixable: Text {
-                text: I18n.t("guion.reviewFixable");
-                color: Theme.fg-dim;
-                font-size: Theme.fs-xs;
+            for warning in GuionPanel.important: WarningRow {
+                warning: warning;
+                note: true;
+            }
+        }
+
+        if root.total-notas > 0: HorizontalLayout {
+            spacing: 6px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 22px;
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            glyph: GuionPanel.notes-open ? Glyph.chevron-down : Glyph.chevron-right;
+                            size: 12px;
+                            tint: Theme.fg-muted;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: I18n.t1("guion.notesCount", "" + GuionPanel.notes.length);
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        font-weight: Theme.weight-title;
+                        vertical-alignment: center;
+                    }
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { GuionPanel.notes-toggled(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                CopyChip { text: GuionPanel.notes-text; }
+            }
+        }
+
+        if GuionPanel.notes-open: VerticalLayout {
+            spacing: 6px;
+            for warning in GuionPanel.notes: WarningRow {
+                warning: warning;
+                note: true;
+                tint: Theme.fg-muted;
+            }
+        }
+
+        // The captions the AI wrote: someone who speaks the language
+        // should read them; their takes alone, or all.
+        if GuionPanel.ai-captions > 0: HorizontalLayout {
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+                AiBadge { }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: I18n.t1("guion.aiCaptions", "" + GuionPanel.ai-captions);
+                color: Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+
+            Button {
+                label: GuionPanel.ai-only ? I18n.t("guion.aiShowAll") : I18n.t("guion.aiOnly");
+                ghost: true;
+                clicked => { GuionPanel.ai-only-toggled(); }
             }
         }
     }
@@ -593,10 +801,12 @@ export component GuionPane inherits Pane {
     // About how many characters fit across, at the body's size, for Rust
     // to break the takes into lines by.
     changed width => {
-        GuionPanel.resized(Math.max(16, Math.floor((self.width - 44px) / 7.2px)));
+        GuionPanel.columns = Math.max(16, Math.floor((self.width - 44px) / 7.2px));
+        GuionPanel.resized(GuionPanel.columns);
     }
     init => {
-        GuionPanel.resized(Math.max(16, Math.floor((self.width - 44px) / 7.2px)));
+        GuionPanel.columns = Math.max(16, Math.floor((self.width - 44px) / 7.2px));
+        GuionPanel.resized(GuionPanel.columns);
     }
 
     PaneHeader {
@@ -791,7 +1001,7 @@ export component GuionPane inherits Pane {
 
             if GuionPanel.dirty && !GuionPanel.busy: DraftNote { }
 
-            Review { warnings: GuionPanel.warnings; }
+            Review { }
 
             for block in GuionPanel.blocks: Block {
                 block: block;

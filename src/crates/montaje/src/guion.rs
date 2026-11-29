@@ -75,6 +75,8 @@ pub struct SubGuion {
     pub texto: String,
     /// "normal", "enfasis" or "clave".
     pub estilo: String,
+    /// The AI wrote it: it is not in the captions document.
+    pub de_la_ia: bool,
 }
 
 /// A piece of B-roll over a block.
@@ -100,10 +102,8 @@ impl Guion {
             .iter()
             .enumerate()
             .map(|(n, toma)| {
-                let transcripcion = clips
-                    .iter()
-                    .find(|c| c.id == toma.clip)
-                    .and_then(|c| c.transcripcion.as_ref());
+                let analizado = clips.iter().find(|c| c.id == toma.clip);
+                let transcripcion = analizado.and_then(|c| c.transcripcion.as_ref());
                 let (tipo, palabras, duracion) = match (transcripcion, toma.es_plano()) {
                     (Some(t), false) => {
                         let desde = toma.desde.unwrap_or(0);
@@ -122,7 +122,15 @@ impl Guion {
                             })
                             .collect();
                         let duracion =
-                            linea::trozos_de_toma(&t.palabras, desde, hasta, &toma.quitar)
+                            linea::trozos_de_toma(
+                                &t.palabras,
+                                desde,
+                                hasta,
+                                &toma.quitar,
+                                analizado
+                                    .map(|c| linea::Corte::de(c, trabajo.ritmo))
+                                    .unwrap_or_default(),
+                            )
                                 .iter()
                                 .map(|(a, b)| b - a)
                                 .sum();
@@ -144,6 +152,7 @@ impl Guion {
                         indice,
                         texto: s.texto.clone(),
                         estilo: s.estilo.clone().unwrap_or_else(|| "normal".into()),
+                        de_la_ia: trabajo.subtitulo_de_la_ia(s),
                     })
                     .collect();
                 let recursos = plan

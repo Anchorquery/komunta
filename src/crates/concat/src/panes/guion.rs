@@ -19,9 +19,12 @@ use std::path::{Path, PathBuf};
 
 use concat_host::projects;
 use concat_project::Project;
-use montaje::guion::{self, Tipo};
-use montaje::revision::Aviso;
+use montaje::avance::Parada;
 use montaje::entrada::Plan;
+use montaje::guion::{self, Tipo};
+use montaje::llavero::{self, LlaveroSistema};
+use montaje::plan::Repaso;
+use montaje::revision::{self, Aviso};
 use montaje::{Encargo, Guion, PlanCrudo, Trabajo};
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -60,6 +63,27 @@ pub enum GuionMsg {
     GuideOpen,
     /// The plan laid out on its own, ready to add to the project.
     Prepared(Result<Project, String>),
+    /// "Corregir con IA": the review's findings back to the AI.
+    Fix,
+    /// How the AI's correction went.
+    Fixed(Result<Corregido, String>),
+    /// The AI's notes folded or unfolded.
+    NotesToggled,
+    /// A note of the AI marked as looked at, or not, by its index.
+    NoteReviewed(i32),
+    /// Only the takes with captions the AI wrote, or all of them.
+    AiOnlyToggled,
+}
+
+/// What "Corregir con IA" came to.
+#[derive(Debug)]
+pub enum Corregido {
+    /// A better plan, laid out and ready to add as a new version.
+    Mejor(Project, Repaso),
+    /// The AI's answer scored no better: the plan is as it was.
+    SinMejora(Repaso),
+    /// Nothing the AI could fix, or no AI to ask.
+    Nada,
 }
 
 /// The script's state.
@@ -76,7 +100,10 @@ pub struct GuionPane {
     guion: Guion,
     /// The quality check of the plan as edited.
     avisos: Vec<Aviso>,
-    columns: usize,
+    /// How many characters fit across the pane, to break the takes by.
+    /// Also read back from the window when publishing: the pane's first
+    /// report of its width can come before anyone listens for it.
+    columns: Cell<usize>,
     dirty: bool,
     busy: bool,
     status: String,
@@ -90,6 +117,11 @@ pub struct GuionPane {
     /// The guide's step while it is open. Kept over a `load`: laying out a
     /// version reads the script again in the middle of the guide.
     guia: Option<i32>,
+    /// The AI's notes are unfolded. Kept over a `load`.
+    notas_abiertas: bool,
+    /// Only the takes with captions the AI wrote are shown. Kept over a
+    /// `load`.
+    solo_ia: bool,
 }
 
 impl Default for GuionPane {
@@ -102,7 +134,7 @@ impl Default for GuionPane {
             original: None,
             guion: Guion::default(),
             avisos: Vec::new(),
-            columns: 40,
+            columns: Cell::new(40),
             dirty: false,
             busy: false,
             status: String::new(),
@@ -110,6 +142,8 @@ impl Default for GuionPane {
             published: Cell::new(0),
             aplicar_al_acabar: false,
             guia: None,
+            notas_abiertas: false,
+            solo_ia: false,
         }
     }
 }
@@ -121,10 +155,13 @@ impl GuionPane {
     /// Reads the plan of the project in `proyecto`, if it is a montage;
     /// otherwise the pane says it is not one.
     pub fn load(&mut self, proyecto: &Path) {
-        let (columns, guia) = (self.columns, self.guia);
+        let (columns, guia) = (self.columns.get(), self.guia);
+        let (notas_abiertas, solo_ia) = (self.notas_abiertas, self.solo_ia);
         *self = Self {
-            columns,
+            columns: Cell::new(columns),
             guia,
+            notas_abiertas,
+            solo_ia,
             ..Self::default()
         };
         let Some(encargo) = Encargo::leer(proyecto) else {
@@ -191,8 +228,8 @@ impl GuionPane {
         match msg {
             GuionMsg::Resized(columns) => {
                 let columns = index(columns).max(16);
-                if columns != self.columns {
-                    self.columns = columns;
+                if columns != self.columns.get() {
+                    self.columns.set(columns);
                     self.revision += 1;
                 }
                 return;
@@ -219,6 +256,19 @@ impl GuionPane {
                 return;
             }
             GuionMsg::Prepared(result) => return self.prepared(result, studio),
+            GuionMsg::Fix => return self.fix(studio),
+            GuionMsg::Fixed(result) => return self.fixed(result, studio),
+            GuionMsg::NotesToggled => {
+                self.notas_abiertas = !self.notas_abiertas;
+                self.revision += 1;
+                return;
+            }
+            GuionMsg::AiOnlyToggled => {
+                self.solo_ia = !self.solo_ia;
+                self.revision += 1;
+                return;
+            }
+            GuionMsg::NoteReviewed(n) => return self.note_reviewed(index(n)),
             GuionMsg::Revert => {
                 if let Some(proyecto) = self.proyecto.clone() {
                     self.load(&proyecto);
@@ -293,6 +343,125 @@ impl GuionPane {
         );
     }
 
+    /// "Corregir con IA": the edits kept first, as "Crear versión" does,
+    /// then the plan goes to the AI with what the review found, on a
+    /// worker; a better plan is laid out there too.
+    fn fix(&mut self, studio: &mut Studio) {
+        let (Some(proyecto), Some(encargo), Some(plan)) = (
+            self.proyecto.clone(),
+            self.encargo.clone(),
+            self.plan.as_ref(),
+        ) else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        if self.dirty {
+            if let Err(error) = plan.guardar(&encargo.trabajo, &t("guion.editedNote")) {
+                self.status = error.to_string();
+                studio.notify(&self.status, true);
+                return;
+            }
+        }
+        self.busy = true;
+        self.status = t("guion.fixing");
+        let datos = crate::panes::montaje::datos(studio);
+        let env_viejo = crate::panes::montaje::env_viejo(studio);
+        let ia = studio.prefs.montaje.ia.clone();
+        crate::host::spawn_in_project(
+            move || {
+                let claves = llavero::claves(&LlaveroSistema, &env_viejo);
+                let parada = Parada::default();
+                let repaso =
+                    crate::panes::montaje_plan::corregir(&datos, claves, &encargo, &ia, &parada)?;
+                match repaso {
+                    Some(repaso) if repaso.mejor => {
+                        let nuevo = encargo.preparar(&proyecto).map_err(|e| e.to_string())?;
+                        Ok(Corregido::Mejor(nuevo, repaso))
+                    }
+                    Some(repaso) => Ok(Corregido::SinMejora(repaso)),
+                    None => Ok(Corregido::Nada),
+                }
+            },
+            |studio, _, _, result| studio.handle(Msg::Guion(GuionMsg::Fixed(result))),
+        );
+    }
+
+    /// The AI's correction is back: a better plan joins the project as
+    /// the next version; otherwise the pane says why nothing changed.
+    fn fixed(&mut self, result: Result<Corregido, String>, studio: &mut Studio) {
+        match result {
+            Ok(Corregido::Mejor(nuevo, repaso)) => {
+                let antes = self.encargo.as_ref().map_or(0, |e| e.version);
+                self.prepared(Ok(nuevo), studio);
+                let version = self.encargo.as_ref().map_or(0, |e| e.version);
+                if version > antes {
+                    self.status = tf(
+                        "guion.fixed",
+                        &[&version, &puntos(repaso.antes), &puntos(repaso.despues)],
+                    );
+                }
+            }
+            Ok(Corregido::SinMejora(repaso)) => {
+                self.busy = false;
+                self.status = tf(
+                    "guion.fixNoBetter",
+                    &[&puntos(repaso.antes), &puntos(repaso.despues)],
+                );
+                studio.notify(&self.status, false);
+                self.reload_after_fix();
+            }
+            Ok(Corregido::Nada) => {
+                self.busy = false;
+                self.status = t("guion.fixNothing");
+                self.reload_after_fix();
+            }
+            Err(error) => {
+                self.busy = false;
+                self.status = error;
+                studio.notify(&t("guion.fixFailed"), true);
+            }
+        }
+    }
+
+    /// The plan as the job has it after a correction that changed nothing
+    /// on the timelines (the edits were saved as a version first).
+    fn reload_after_fix(&mut self) {
+        let status = std::mem::take(&mut self.status);
+        if let Some(proyecto) = self.proyecto.clone() {
+            self.load(&proyecto);
+        }
+        self.status = status;
+    }
+
+    /// A note of the AI marked as looked at, or not: kept in the
+    /// project's link so it stays marked.
+    fn note_reviewed(&mut self, n: usize) {
+        let (Some(proyecto), Some(encargo)) = (self.proyecto.as_ref(), self.encargo.as_mut()) else {
+            return;
+        };
+        let Some(nota) = self
+            .avisos
+            .iter()
+            .filter(|a| es_nota(a))
+            .nth(n)
+            .map(|a| a.texto.clone())
+        else {
+            return;
+        };
+        match encargo.notas_revisadas.iter().position(|r| *r == nota) {
+            Some(k) => {
+                encargo.notas_revisadas.remove(k);
+            }
+            None => encargo.notas_revisadas.push(nota),
+        }
+        if let Err(error) = encargo.escribir(proyecto) {
+            self.status = error.to_string();
+        }
+        self.revision += 1;
+    }
+
     /// The layout is ready: it joins the project as it stands now.
     fn prepared(&mut self, result: Result<Project, String>, studio: &mut Studio) {
         self.busy = false;
@@ -328,7 +497,12 @@ impl GuionPane {
         panel.set_busy(self.busy);
         panel.set_status(self.status.as_str().into());
         panel.set_guide(self.guia.unwrap_or(-1));
-        if self.published.get() == self.revision {
+        let ancho = panel.get_columns();
+        let otro_ancho = ancho > 0 && (ancho.max(16) as usize) != self.columns.get();
+        if otro_ancho {
+            self.columns.set(ancho.max(16) as usize);
+        }
+        if !otro_ancho && self.published.get() == self.revision {
             return;
         }
         self.published.set(self.revision);
@@ -345,14 +519,19 @@ impl GuionPane {
             .into(),
         );
         let total = self.guion.bloques.len();
+        let de_la_ia = |b: &guion::Bloque| b.subtitulos.iter().filter(|s| s.de_la_ia).count();
+        let escritos: usize = self.guion.bloques.iter().map(de_la_ia).sum();
+        panel.set_ai_captions(escritos as i32);
+        panel.set_ai_only(self.solo_ia && escritos > 0);
         let blocks: Vec<GuionBlockData> = self
             .guion
             .bloques
             .iter()
             .enumerate()
+            .filter(|(_, bloque)| !self.solo_ia || escritos == 0 || de_la_ia(bloque) > 0)
             .map(|(n, bloque)| {
                 let take = bloque.toma as i32;
-                let rows: Vec<GuionRowData> = guion::filas(&bloque.palabras, self.columns)
+                let rows: Vec<GuionRowData> = guion::filas(&bloque.palabras, self.columns.get())
                     .into_iter()
                     .map(|range| GuionRowData {
                         words: model(
@@ -387,6 +566,7 @@ impl GuionPane {
                                 index: s.indice as i32,
                                 text: s.texto.as_str().into(),
                                 note: s.estilo.as_str().into(),
+                                ai: s.de_la_ia,
                             })
                             .collect(),
                     ),
@@ -404,6 +584,7 @@ impl GuionPane {
                                     .collect::<Vec<_>>()
                                     .join(" · ")
                                     .into(),
+                                ai: false,
                             })
                             .collect(),
                     ),
@@ -413,33 +594,92 @@ impl GuionPane {
             })
             .collect();
         panel.set_blocks(model(blocks));
-        panel.set_warnings(model(
-            self.avisos
-                .iter()
-                .map(|a| GuionWarningData {
-                    lines: model(
-                        guion::lineas(&a.texto, self.columns)
-                            .into_iter()
-                            .map(SharedString::from)
-                            .collect(),
-                    ),
-                    fixable: a.corregible(),
-                })
-                .collect(),
+        self.publish_review(&panel);
+    }
+
+    /// The review card: what to look at, the fixable ones counted for
+    /// "Corregir con IA"; then the AI's notes, the important ones apart,
+    /// each with whether someone marked it as looked at.
+    fn publish_review(&self, panel: &GuionPanel<'_>) {
+        let revisadas = self
+            .encargo
+            .as_ref()
+            .map(|e| e.notas_revisadas.as_slice())
+            .unwrap_or_default();
+        let datos = |(n, a): (usize, &Aviso)| GuionWarningData {
+            lines: model(
+                guion::lineas(&a.texto, self.columns.get().saturating_sub(4))
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect(),
+            ),
+            fixable: a.corregible(),
+            reviewed: revisadas.contains(&a.texto),
+            index: n as i32,
+        };
+        let hallazgos: Vec<GuionWarningData> = self
+            .avisos
+            .iter()
+            .filter(|a| !es_nota(a))
+            .enumerate()
+            .map(datos)
+            .collect();
+        let notas: Vec<(usize, &Aviso)> =
+            self.avisos.iter().filter(|a| es_nota(a)).enumerate().collect();
+        let importante = |a: &Aviso| a.tipo == revision::Tipo::NotaIaImportante;
+        panel.set_fixable_count(self.avisos.iter().filter(|a| a.corregible()).count() as i32);
+        panel.set_warnings(model(hallazgos));
+        panel.set_important(model(
+            notas.iter().copied().filter(|(_, a)| importante(a)).map(datos).collect(),
         ));
+        panel.set_notes(model(
+            notas.iter().copied().filter(|(_, a)| !importante(a)).map(datos).collect(),
+        ));
+        panel.set_notes_open(self.notas_abiertas);
+        let texto: Vec<String> = notas
+            .iter()
+            .map(|(_, a)| {
+                let marca = if importante(a) { t("guion.importantMark") } else { String::new() };
+                format!("- {marca}{}", a.texto)
+            })
+            .collect();
+        panel.set_notes_text(format!("{}\n{}", t("guion.notesTitle"), texto.join("\n")).into());
     }
 }
 
-/// What the quality check finds in the plan; nothing when the plan cannot
-/// be laid out (the pane says why when it is applied).
+/// Whether a warning is one of the AI's notes rather than the review's.
+fn es_nota(aviso: &Aviso) -> bool {
+    matches!(
+        aviso.tipo,
+        revision::Tipo::NotaIa | revision::Tipo::NotaIaImportante
+    )
+}
+
+/// A review score as the pane says it: "3,25".
+fn puntos(valor: f64) -> String {
+    if valor.is_finite() {
+        // A score that rounds to nothing reads 0,00, never -0,00.
+        let valor = if valor.abs() < 0.005 { 0.0 } else { valor };
+        format!("{valor:.2}").replace('.', ",")
+    } else {
+        "—".to_owned()
+    }
+}
+
+/// What the quality check finds in the plan, then the AI's own notes on it
+/// (a part of the script with no recording, captions it wrote itself);
+/// only the notes when the plan cannot be laid out (the pane says why when
+/// it is applied).
 fn revisar(encargo: Option<&Encargo>, trabajo: &Trabajo) -> Vec<Aviso> {
-    let Some(encargo) = encargo else {
-        return Vec::new();
+    let mut avisos = match encargo {
+        Some(encargo) => encargo.revisar(trabajo).unwrap_or_else(|error| {
+            log::warn!("guion: no review: {error}");
+            Vec::new()
+        }),
+        None => Vec::new(),
     };
-    encargo.revisar(trabajo).unwrap_or_else(|error| {
-        log::warn!("guion: no review: {error}");
-        Vec::new()
-    })
+    avisos.extend(montaje::revision::notas(&trabajo.plan));
+    avisos
 }
 
 /// Adds a laid-out montage to the open project as new timelines: the

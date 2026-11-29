@@ -76,8 +76,21 @@ pub fn planificar(
     hojas: &[PathBuf],
     material: Material,
 ) -> Result<Value, Fallo> {
+    planificar_como(conector, trabajo, pedido, hojas, material, "")
+}
+
+/// [`planificar`], its answers kept as `respuesta_<nombre>_<etiqueta><n>.md`
+/// (the second pass's beside the first plan's).
+pub fn planificar_como(
+    conector: &mut dyn Conector,
+    trabajo: &Path,
+    pedido: &str,
+    hojas: &[PathBuf],
+    material: Material,
+    etiqueta: &str,
+) -> Result<Value, Fallo> {
     let texto = conector.primera(trabajo, pedido, hojas)?;
-    let (plan, errores) = con_correccion(conector, trabajo, texto, "", material)?;
+    let (plan, errores) = con_correccion(conector, trabajo, texto, etiqueta, material)?;
     match plan {
         Some(plan) if errores.is_empty() => {
             escribir_plan(trabajo, &plan)?;

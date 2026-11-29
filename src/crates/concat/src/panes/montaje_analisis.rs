@@ -21,8 +21,8 @@ use analisis::trabajo::{self, Analista, ErrorTrabajo, FOTOGRAMAS_POR_CLIP};
 use analisis::{Idioma, Inventario, ingesta};
 use concat_host::AppDirs;
 use concat_speech::transcribe;
-use montaje::ia::Ia;
 use montaje::avance::{Avance, Parada};
+use montaje::ia::Ia;
 
 use crate::i18n::tf;
 
@@ -86,8 +86,13 @@ pub(crate) fn analizar(
     mut avisar: impl FnMut(Avance),
 ) -> Result<(), String> {
     let idioma = trabajo.idioma.as_deref();
-    let dispositivo = dispositivo().map_err(|motivo| tf("montaje.noWhisper", &[&motivo]))?;
-    log::info!("montaje: the clips are analysed with whisper on {dispositivo}");
+    let dispositivo =
+        dispositivo(ia, idioma).map_err(|motivo| tf("montaje.noWhisper", &[&motivo]))?;
+    log::info!(
+        "montaje: the clips are analysed with whisper on {} (requested {})",
+        dispositivo.name,
+        ia.whisper_device()
+    );
     let modelos = modelos(dirs, ia, idioma)?;
     let mut detector = Detector::new()
         .inspect_err(|error| log::warn!("montaje: the clips are analysed without faces: {error}"))
@@ -100,7 +105,8 @@ pub(crate) fn analizar(
         trabajo.cache.clone(),
         ajustes_de_cache(&modelos, &ajustes, idioma, detector.is_some()),
     );
-    let mut oido = Oido::new(modelos).map_err(|error| tf("montaje.noWhisper", &[&error.to_string()]))?;
+    let lugar = if dispositivo.use_gpu { "GPU" } else { "CPU" };
+    let mut oido = Oido::with_device(modelos, dispositivo);
     oido.parar_con(parada.bandera());
     let mut analista = Analista {
         oido: &mut oido,
@@ -114,7 +120,7 @@ pub(crate) fn analizar(
         avisar(Avance {
             fase: "analisis".into(),
             fraccion: avance.n as f64 / avance.de as f64,
-            mensaje: format!("{} ({}/{})", avance.id, avance.n + 1, avance.de),
+            mensaje: format!("{lugar} · {} ({}/{})", avance.id, avance.n + 1, avance.de),
         });
         !parada.cancelada()
     });
@@ -161,9 +167,20 @@ fn ajustes_de_cache(
 
 /// What whisper would run on - the graphics card, or else the processor -
 /// or why it cannot run.
-fn dispositivo() -> Result<String, String> {
-    let procesador = transcribe::cpu_backend()?;
-    Ok(transcribe::gpu_backend().unwrap_or(procesador))
+pub(crate) fn dispositivo(
+    ia: &Ia,
+    idioma: Option<&str>,
+) -> Result<concat_speech::processing::Selection, String> {
+    let (es, eu) = ia.whisper();
+    let ids: &[&str] = if idioma == Some("es") {
+        &[es]
+    } else {
+        &[es, eu]
+    };
+    transcribe::hardware()?.select(
+        concat_speech::processing::Preference::from_id(ia.whisper_device()),
+        transcribe::estimated_model_memory(ids),
+    )
 }
 
 /// The whisper models a montage in `idioma` needs, by id, that are not
@@ -171,7 +188,11 @@ fn dispositivo() -> Result<String, String> {
 /// language. Basque is not, for a shoot known to be in Spanish.
 pub(crate) fn faltan(dirs: &AppDirs, ia: &Ia, idioma: Option<&str>) -> Vec<String> {
     let (es, eu) = ia.whisper();
-    let necesarios: &[&str] = if idioma == Some("es") { &[es] } else { &[es, eu] };
+    let necesarios: &[&str] = if idioma == Some("es") {
+        &[es]
+    } else {
+        &[es, eu]
+    };
     necesarios
         .iter()
         .filter(|id| descargado(dirs, id).is_err())

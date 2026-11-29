@@ -35,10 +35,15 @@ plan en JSON que un motor de render ejecuta tal cual.
 3. Recorta el principio y el final de cada toma: empieza en la primera palabra útil y acaba en la última.
    Marca para eliminar coletillas y titubeos ("eh", "pues", repeticiones) si están entre frases.
 4. Subtítulos: usa los subtítulos escritos tal cual (no los traduzcas ni los cambies). Cada línea se
-   ancla a las palabras de la toma que dicen lo mismo (aunque estén en otro idioma).
+   ancla a las palabras de la toma que dicen lo mismo (aunque estén en otro idioma). No uses las líneas
+   que son rótulos o indicaciones del documento ni las de frases que no se han grabado. Toda la voz que
+   conservas lleva subtítulo: si el documento no cubre una parte (una frase que no tiene o que se dijo
+   de otra forma), escribe tú esas líneas en el idioma del documento, con su estilo y con los nombres
+   propios como en el guion, y márcalas con "origen": "ia".
 5. Estilo "enfasis" (mayúsculas condensadas + palabra gigante de transición) para preguntas,
    cifras, lemas y frases clave; el resto "normal". Aprox. 1 de cada 3 líneas en énfasis, nunca dos seguidas
-   salvo preguntas encadenadas.
+   salvo preguntas encadenadas. En cada "enfasis" pon en "destello" UNA palabra corta y potente de esa
+   línea: es la que se ve gigante (las demás no caben).
 6. Recursos: elige el que mejor ilustra lo que se dice en ese momento (según el guion y lo que se ve).
    No repitas un recurso salvo necesidad. No dejes más de ~6 s seguidos de persona hablando sin recurso,
    aunque ese tramo no tenga subtítulo (ancla el recurso a una palabra de la toma). Los recursos con voz de fondo de otras personas no tapan la toma.
@@ -59,6 +64,7 @@ Devuelve SOLO un JSON con esta forma:
     {"texto": "Gauza bat azaldu nahi dizut:", "toma": 0, "desde": 0, "hasta": 5, "estilo": "normal"},
     // toma = índice en "tomas"; desde/hasta = índices de palabra de esa toma
     // estilo: normal | enfasis | clave (palabra clave grande, sin palabra gigante)
+    // en "enfasis": "destello": "PALABRA" (la palabra gigante); si la línea no viene del documento: "origen": "ia"
     // opcionales: "posicion": arriba|centro|abajo|auto; "apilar": "grupo" (líneas consecutivas que se acumulan,
     //   p. ej. enumeraciones) y "apilar_hacia": "arriba" si cada línea nueva entra encima de la anterior
   ],
@@ -79,6 +85,8 @@ Devuelve SOLO un JSON con esta forma:
                         // baja sola cuando hay voz; volumen 0.12-0.2 bajo voz continua, 0.6-0.8 si casi no hay voz
   "lema_final": "ANDOAIN, ZUREKIN BATERA!",
   "notas": ["dudas o problemas para que los revise una persona"]
+  // empieza por "IMPORTANTE:" la nota que diga que el vídeo no está completo (una parte del guion sin
+  // grabar, un archivo que falta); las demás, sin marca
 }
 "##;
 

@@ -44,9 +44,9 @@ impl MontajePane {
                 "veces_montado": e.version,
             })
         });
-        let corrida = self.busy.then(|| {
-            json!({"fase": self.phase, "progreso": self.progress, "mensaje": self.message})
-        });
+        let corrida = self.busy.then(
+            || json!({"fase": self.phase, "progreso": self.progress, "mensaje": self.message}),
+        );
         json!({
             "montaje": hecho,
             "en_marcha": corrida,
@@ -77,7 +77,11 @@ impl MontajePane {
     /// the agent's turn is over: laying it out opens the project again,
     /// which a turn under way cannot live through. The sheet is checked
     /// now, so a missing folder or model is told to the agent.
-    pub(crate) fn pedir_montaje(&mut self, studio: &Studio, cambios: Cambios) -> Result<Value, String> {
+    pub(crate) fn pedir_montaje(
+        &mut self,
+        studio: &Studio,
+        cambios: Cambios,
+    ) -> Result<Value, String> {
         if self.busy {
             return Err("ya hay un montaje en marcha: mira montaje_estado".into());
         }
@@ -123,7 +127,9 @@ impl MontajePane {
                     .brands
                     .iter()
                     .position(|b| *b == marca)
-                    .ok_or_else(|| format!("no hay kit de marca «{marca}»: {}", self.brands.join(", ")))?
+                    .ok_or_else(|| {
+                        format!("no hay kit de marca «{marca}»: {}", self.brands.join(", "))
+                    })?
             };
         }
         if let Some(idioma) = cambios.idioma {
@@ -131,7 +137,11 @@ impl MontajePane {
                 "es" => 1,
                 "eu" => 2,
                 "auto" | "" => 0,
-                otro => return Err(format!("«{otro}» no es un idioma del montaje: es, eu o auto")),
+                otro => {
+                    return Err(format!(
+                        "«{otro}» no es un idioma del montaje: es, eu o auto"
+                    ));
+                }
             };
         }
         Ok(())

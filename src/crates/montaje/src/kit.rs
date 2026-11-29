@@ -1,6 +1,7 @@
-//! Brand kits: a client's fonts, colours, closing card, warm flare and
-//! music. Read from the engine's `marcas/<id>/kit.yaml` (with the shared
-//! `marcas/_comun`), the same files its settings page edits.
+//! Brand kits: a client's fonts, colours, opening and closing cards, warm
+//! flare and music. Read from the engine's `marcas/<id>/kit.yaml` (with the
+//! shared `marcas/_comun`), the same files its settings page and the
+//! app's template editor ([`crate::plantilla`]) write.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -61,8 +62,15 @@ pub struct Kit {
     pub destello: f64,
     /// The flare's video (screen-blended over the speaker).
     pub destello_video: Option<PathBuf>,
-    /// Closing card per frame ("vertical", "16x9", "1x1").
+    /// Opening card per frame ("vertical", "16x9", "1x1"): a picture or a
+    /// video before the first word.
+    pub aperturas: HashMap<String, PathBuf>,
+    /// Closing card per frame, a picture or a video after the last word.
     pub cierres: HashMap<String, PathBuf>,
+    /// Seconds a card that is a picture stays on.
+    pub duracion_imagen: f64,
+    /// The cards fade in from black and the opening one out to the video.
+    pub fundido: bool,
     /// The kit's own music.
     pub musica: Option<PathBuf>,
     /// Its level under the voice.
@@ -80,7 +88,10 @@ impl Kit {
             texto: texto(&Yaml::default().texto, &caras),
             destello: 0.0,
             destello_video: None,
+            aperturas: HashMap::new(),
             cierres: HashMap::new(),
+            duracion_imagen: DURACION_IMAGEN,
+            fundido: true,
             musica: None,
             volumen_musica: 0.16,
         }
@@ -103,15 +114,26 @@ impl Kit {
             let ruta = carpeta.join(nombre);
             (ruta.is_file() && !nombre.contains("..")).then_some(ruta)
         };
-        let mut cierres = HashMap::new();
-        if let Some(vertical) = archivo(&datos.cierre) {
-            cierres.insert("vertical".to_owned(), vertical);
-        }
-        for formato in ["16x9", "1x1"] {
-            if let Some(ruta) = archivo(&Some(format!("cierre_{formato}.mp4"))) {
-                cierres.insert(formato.to_owned(), ruta);
+        // The card the kit names is the portrait one, and every frame's
+        // without its own; "cierre_16x9.mp4" or ".png" beside it is that
+        // frame's.
+        let tarjetas = |nombrada: &Option<String>, prefijo: &str| {
+            let mut tarjetas = HashMap::new();
+            if let Some(vertical) = archivo(nombrada) {
+                tarjetas.insert("vertical".to_owned(), vertical);
             }
-        }
+            for formato in ["16x9", "1x1"] {
+                let propia = EXTENSIONES_TARJETA
+                    .iter()
+                    .find_map(|ext| archivo(&Some(format!("{prefijo}_{formato}.{ext}"))));
+                if let Some(ruta) = propia {
+                    tarjetas.insert(formato.to_owned(), ruta);
+                }
+            }
+            tarjetas
+        };
+        let aperturas = tarjetas(&datos.apertura, "apertura");
+        let cierres = tarjetas(&datos.cierre, "cierre");
         let destello = datos.destello.unwrap_or(destello_defecto);
         let destello_video = ["destello.mp4", "destello_generado.mp4"]
             .iter()
@@ -123,7 +145,14 @@ impl Kit {
             texto: texto(&datos.texto, &caras),
             destello,
             destello_video,
+            aperturas,
             cierres,
+            duracion_imagen: datos
+                .duracion_imagen
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .unwrap_or(DURACION_IMAGEN)
+                .clamp(0.5, 15.0),
+            fundido: datos.fundido.unwrap_or(true),
             musica: archivo(&datos.musica),
             volumen_musica: datos.volumen_musica.unwrap_or(0.16),
         })
@@ -136,6 +165,42 @@ impl Kit {
             .or_else(|| self.cierres.get("vertical"))
             .map(PathBuf::as_path)
     }
+
+    /// The opening card for a frame: its own, or the portrait one.
+    pub fn apertura(&self, formato: &str) -> Option<&Path> {
+        self.aperturas
+            .get(formato)
+            .or_else(|| self.aperturas.get("vertical"))
+            .map(PathBuf::as_path)
+    }
+}
+
+/// Seconds a card that is a picture stays on, unless the kit says.
+pub const DURACION_IMAGEN: f64 = 2.5;
+
+/// What a card may be: a video or a picture.
+pub const EXTENSIONES_TARJETA: [&str; 7] = ["mp4", "mov", "m4v", "png", "jpg", "jpeg", "webp"];
+
+/// Whether a card is a picture rather than a video, by its extension.
+pub fn es_imagen(ruta: &Path) -> bool {
+    ruta.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// The font faces a kit can use: the shared ones and its own, by the name
+/// the kit writes ("Montserrat Extra Bold"), sorted, each once.
+pub fn tipografias(marcas: &Path, id: &str) -> Vec<String> {
+    let mut nombres: Vec<String> = caras_en(&[
+        marcas.join("_comun").join("fuentes"),
+        marcas.join(id).join("fuentes"),
+    ])
+    .into_iter()
+    .map(|c| c.visible)
+    .collect();
+    nombres.sort_by_key(|n| n.to_lowercase());
+    nombres.dedup_by_key(|n| clave(n));
+    nombres
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -144,7 +209,10 @@ struct Yaml {
     nombre: Option<String>,
     texto: YamlTexto,
     destello: Option<f64>,
+    apertura: Option<String>,
     cierre: Option<String>,
+    duracion_imagen: Option<f64>,
+    fundido: Option<bool>,
     musica: Option<String>,
     volumen_musica: Option<f64>,
 }
@@ -188,6 +256,8 @@ struct YamlEstilo {
 #[derive(Clone, Debug)]
 struct Cara {
     familia: String,
+    /// The face as a person names it: "Montserrat Extra Bold".
+    visible: String,
     peso: f64,
     /// Every name the kit might use for it, squashed (see [`clave`]).
     nombres: Vec<String>,
@@ -239,11 +309,16 @@ fn caras_en(carpetas: &[PathBuf]) -> Vec<Cara> {
             let subfamilia = nombre(ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY)
                 .or_else(|| nombre(ttf_parser::name_id::SUBFAMILY))
                 .unwrap_or_default();
+            let visible = match subfamilia.trim() {
+                "" | "Regular" => familia.clone(),
+                sub => format!("{familia} {sub}"),
+            };
             let mut nombres = vec![clave(&familia), clave(&format!("{familia} {subfamilia}"))];
             nombres.extend(nombre(ttf_parser::name_id::FULL_NAME).map(|n| clave(&n)));
             nombres.extend(familia_basica.map(|n| clave(&n)));
             caras.push(Cara {
                 familia,
+                visible,
                 peso: f64::from(cara.weight().to_number()),
                 nombres,
                 ruta: ruta.clone(),
@@ -291,6 +366,39 @@ mod tests {
             clave("Montserrat ExtraBold")
         );
         assert_eq!(clave("Bebas Neue"), "bebasneue");
+    }
+
+    #[test]
+    fn cards_are_pictures_or_videos() {
+        assert!(es_imagen(Path::new("cierre.PNG")));
+        assert!(es_imagen(Path::new("apertura.jpeg")));
+        assert!(!es_imagen(Path::new("cierre.mp4")));
+    }
+
+    #[test]
+    fn a_kit_reads_its_opening_and_closing_cards() {
+        let marcas = std::env::temp_dir().join(format!("kit-tarjetas-{}", std::process::id()));
+        let carpeta = marcas.join("prueba");
+        std::fs::create_dir_all(&carpeta).unwrap();
+        std::fs::write(carpeta.join("logo.png"), b"png").unwrap();
+        std::fs::write(carpeta.join("fin.mp4"), b"mp4").unwrap();
+        std::fs::write(carpeta.join("apertura_16x9.jpg"), b"jpg").unwrap();
+        std::fs::write(
+            carpeta.join("kit.yaml"),
+            "nombre: Prueba\napertura: logo.png\ncierre: fin.mp4\nduracion_imagen: 3\nfundido: false\n",
+        )
+        .unwrap();
+        let kit = Kit::cargar(&marcas, "prueba", 0.0).unwrap();
+        assert_eq!(kit.apertura("vertical"), Some(carpeta.join("logo.png").as_path()));
+        assert_eq!(kit.apertura("1x1"), Some(carpeta.join("logo.png").as_path()));
+        assert_eq!(
+            kit.apertura("16x9"),
+            Some(carpeta.join("apertura_16x9.jpg").as_path())
+        );
+        assert_eq!(kit.cierre("16x9"), Some(carpeta.join("fin.mp4").as_path()));
+        assert_eq!(kit.duracion_imagen, 3.0);
+        assert!(!kit.fundido);
+        std::fs::remove_dir_all(&marcas).ok();
     }
 
     #[test]

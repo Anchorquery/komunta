@@ -80,6 +80,8 @@ pub struct Opciones {
     pub carpeta: PathBuf,
     /// How a kit file (card, flare, music) is probed.
     pub sondear: fn(&Path) -> Option<Sondeo>,
+    /// Emphasised captions flash one word huge before they show.
+    pub gigante: bool,
 }
 
 /// The B&W look the engine's "bn" effect was: black and white with
@@ -373,20 +375,9 @@ fn linea_de_tiempo(
 
     // The closing card, after the voice.
     if let Some(ruta) = kit.cierre(&formato.nombre)
-        && let Some(sondeo) = (opciones.sondear)(ruta)
-        && sondeo.duracion > 0.0
+        && let Some(mut clip) = tarjeta(ruta, "Cierre", opciones, frame, bin, ids)
     {
-        let (media_id, tam) = bin.de_archivo(ids, ruta, MediaKind::Video, sondeo);
-        let mut clip = Clip::blank(
-            ids.next("c"),
-            "",
-            ClipKind::Video,
-            "Cierre",
-            linea.duracion_voz,
-            sondeo.duracion,
-        );
-        clip.media_id = media_id;
-        encuadrar(&mut clip, tam, None, frame);
+        clip.start = linea.duracion_voz;
         clips.push((Capa::Voz, clip));
     }
 
@@ -509,18 +500,24 @@ fn linea_de_tiempo(
             y += desplazamiento * alto_linea;
             fin = linea.subtitulos[ultimo].fin;
         }
+        let gigante = opciones.gigante && sub.estilo == "enfasis";
         let (estilo, inicio) = match sub.estilo.as_str() {
-            "enfasis" => (&kit.texto.enfasis, sub.ini + 0.45),
+            "enfasis" if gigante => (&kit.texto.enfasis, sub.ini + sub.retraso()),
+            "enfasis" => (&kit.texto.enfasis, sub.ini),
             "clave" => (&kit.texto.clave, sub.ini),
             _ => (&kit.texto.normal, sub.ini),
         };
-        if sub.estilo == "enfasis" {
-            // The word large and pale in the middle, shrinking as it fades.
-            let mut destello = Clip::blank(ids.next("c"), "", ClipKind::Text, texto, sub.ini, 0.55);
-            let mut grande = estilo_de(&kit.texto.gigante, texto);
+        if gigante {
+            // One word large and pale in the middle, shrinking as it fades:
+            // the plan's, or the longest; small enough to fit the frame.
+            let palabra = palabra_gigante(sub);
+            let mut destello =
+                Clip::blank(ids.next("c"), "", ClipKind::Text, &palabra, sub.ini, 0.55);
+            let mut grande = estilo_de(&kit.texto.gigante, &palabra);
+            grande.font_size = grande.font_size.min(cabe(&palabra, frame));
             grande.opacity = f64::from(0xff - 0x70) / 255.0;
             grande.shadow = false;
-            // One line, running off both edges, as the engine draws it.
+            // One line: a word does not wrap.
             grande.max_width = 100.0;
             destello.text = Some(grande);
             destello.fade_out = 0.12;
@@ -586,6 +583,22 @@ fn linea_de_tiempo(
         }
     }
 
+    // The opening card before the first word: everything after it moves
+    // on by its length.
+    if let Some(ruta) = kit.apertura(&formato.nombre)
+        && let Some(mut clip) = tarjeta(ruta, "Apertura", opciones, frame, bin, ids)
+    {
+        for (_, otro) in &mut clips {
+            otro.start += clip.duration;
+        }
+        if kit.fundido {
+            let salida = (FUNDIDO / clip.duration).min(0.3);
+            clip.keys.push(llave(KeyProperty::Opacity, 1.0 - salida, 1.0));
+            clip.keys.push(llave(KeyProperty::Opacity, 1.0, 0.0));
+        }
+        clips.push((Capa::Voz, clip));
+    }
+
     // Lanes: only the ones used, in order, and always the voice.
     let mut capas: Vec<Capa> = clips.iter().map(|(c, _)| *c).collect();
     capas.push(Capa::Voz);
@@ -615,6 +628,78 @@ fn linea_de_tiempo(
         clips,
         extra: Default::default(),
     })
+}
+
+/// Seconds a kit card takes to fade in from black, or out.
+const FUNDIDO: f64 = 0.4;
+
+/// A kit card, opening or closing, as a clip at the start of the timeline:
+/// a video for as long as it runs, with its sound; a picture for the kit's
+/// seconds. Fitted to the frame; fading in from black when the kit fades.
+/// None when the file cannot be read.
+fn tarjeta(
+    ruta: &Path,
+    nombre: &str,
+    opciones: &Opciones,
+    frame: (f64, f64),
+    bin: &mut Bin,
+    ids: &mut Ids,
+) -> Option<Clip> {
+    let kit = &opciones.kit;
+    let imagen = crate::kit::es_imagen(ruta);
+    let sondeo = (opciones.sondear)(ruta);
+    let (kind, media, sondeo, duracion) = if imagen {
+        // A picture the probe cannot size fills the frame.
+        let sondeo = sondeo.filter(|s| s.ancho > 0 && s.alto > 0).unwrap_or(Sondeo {
+            ancho: frame.0 as u32,
+            alto: frame.1 as u32,
+            ..Sondeo::default()
+        });
+        (ClipKind::Image, MediaKind::Image, sondeo, kit.duracion_imagen)
+    } else {
+        let sondeo = sondeo.filter(|s| s.duracion > 0.0)?;
+        let duracion = sondeo.duracion;
+        (ClipKind::Video, MediaKind::Video, sondeo, duracion)
+    };
+    let (media_id, tam) = bin.de_archivo(ids, ruta, media, sondeo);
+    let mut clip = Clip::blank(ids.next("c"), "", kind, nombre, 0.0, duracion);
+    clip.media_id = media_id;
+    encuadrar(&mut clip, tam, None, frame);
+    if kit.fundido {
+        let entrada = (FUNDIDO / duracion).min(0.3);
+        clip.keys = vec![
+            llave(KeyProperty::Opacity, 0.0, 0.0),
+            llave(KeyProperty::Opacity, entrada, 1.0),
+        ];
+    }
+    Some(clip)
+}
+
+/// The word an emphasised caption flashes: the one the plan chose when it
+/// is there, else the caption's longest.
+fn palabra_gigante(sub: &Sub) -> String {
+    let limpia = |p: &str| {
+        p.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_owned()
+    };
+    if let Some(elegida) = sub.destello.as_deref().map(limpia).filter(|p| !p.is_empty()) {
+        return elegida;
+    }
+    sub.texto
+        .split_whitespace()
+        .map(limpia)
+        .max_by_key(|p| p.chars().count())
+        .unwrap_or_default()
+}
+
+/// The largest font size (a fraction of the frame's height) at which
+/// `palabra` fits across the frame, even at the flash's first, larger
+/// scale. Condensed capitals are about half an em wide each.
+fn cabe(palabra: &str, (w, h): (f64, f64)) -> f64 {
+    const ANCHO_LETRA: f64 = 0.5;
+    const ESCALA_INICIAL: f64 = 1.35;
+    let letras = palabra.chars().count().max(1) as f64;
+    0.94 * w / (letras * ANCHO_LETRA * ESCALA_INICIAL * h)
 }
 
 fn llave(property: KeyProperty, at: f64, value: f64) -> ClipKey {
@@ -851,6 +936,32 @@ mod tests {
         encuadrar(&mut clip, (1080.0, 1920.0), None, (1920.0, 1080.0));
         assert_eq!(clip.scale, 1.0);
         assert!(matches!(clip.background, Some(Background::Blur { .. })));
+    }
+
+    fn enfasis(texto: &str, destello: Option<&str>) -> Sub {
+        Sub {
+            indice: 0,
+            texto: texto.to_owned(),
+            estilo: "enfasis".to_owned(),
+            posicion: "auto".to_owned(),
+            ini: 0.0,
+            fin: 2.0,
+            apilar: None,
+            apilar_arriba: false,
+            destello: destello.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_flash_is_one_word_that_fits() {
+        let sub = enfasis("NOLA ULERTZEN DUDAN ANDOAIN", None);
+        assert_eq!(palabra_gigante(&sub), "ULERTZEN");
+        let elegida = enfasis("¿Qué futuro queremos?", Some(" futuro, "));
+        assert_eq!(palabra_gigante(&elegida), "futuro");
+        // Eight capitals across a portrait frame, at the flash's first scale.
+        let tam = cabe("ULERTZEN", (1080.0, 1920.0));
+        assert!(8.0 * 0.5 * 1.35 * tam * 1920.0 <= 0.95 * 1080.0);
+        assert!(cabe("A", (1080.0, 1920.0)) > cabe("ETORKIZUNA", (1080.0, 1920.0)));
     }
 
     #[test]

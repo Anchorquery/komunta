@@ -28,6 +28,7 @@ use concat_media::{AudioDecoder, AudioOptions, SampleFormat};
 use serde::{Deserialize, Serialize};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
+use crate::processing::{Hardware, Preference, estimated_memory};
 use crate::{DownloadProgress, JobStage};
 
 /// One downloadable Whisper model. Sizes are approximate, for progress bars
@@ -263,6 +264,48 @@ pub fn gpu_backend() -> Option<String> {
         .or_else(|| device(sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU))
 }
 
+/// Available hardware, including the memory used for the UI's recommendation.
+pub fn hardware() -> Result<Hardware, String> {
+    use whisper_rs::whisper_rs_sys as sys;
+    let cpu = cpu_backend()?;
+    let gpu = gpu_backend();
+    let mut total = 0usize;
+    if gpu.is_some() {
+        // SAFETY: registered devices belong to ggml for the process lifetime;
+        // memory() writes to the two valid size_t pointers supplied here.
+        unsafe {
+            let mut dev = sys::ggml_backend_dev_by_type(
+                sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU,
+            );
+            if dev.is_null() {
+                dev = sys::ggml_backend_dev_by_type(
+                    sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU,
+                );
+            }
+            if !dev.is_null() {
+                let mut free = 0usize;
+                sys::ggml_backend_dev_memory(dev, &mut free, &mut total);
+            }
+        }
+    }
+    Ok(Hardware {
+        cpu,
+        gpu,
+        gpu_memory: (total > 0).then_some(total as u64),
+    })
+}
+
+/// Estimate the memory for distinct models, including their working buffers.
+pub fn estimated_model_memory(ids: &[&str]) -> u64 {
+    let ids: std::collections::BTreeSet<_> = ids.iter().copied().collect();
+    let weights = ids
+        .iter()
+        .filter_map(|id| known(id))
+        .map(|model| model.approx_bytes)
+        .sum();
+    estimated_memory(weights, ids.len())
+}
+
 /// The first device of `kind` ggml has registered, by its description.
 fn device(kind: whisper_rs::whisper_rs_sys::ggml_backend_dev_type) -> Option<String> {
     use whisper_rs::whisper_rs_sys as sys;
@@ -298,7 +341,8 @@ pub fn model_file(dirs: &AppDirs, id: &str) -> Result<PathBuf, String> {
 /// needed rather than offered in the panel.
 const VOICE_DETECTOR: &str = "silero-v5.1.2";
 const VOICE_DETECTOR_BYTES: u64 = 885_098;
-const VOICE_DETECTOR_SHA256: &str = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf";
+const VOICE_DETECTOR_SHA256: &str =
+    "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf";
 const VOICE_DETECTOR_UPSTREAM: &str = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin";
 
 /// The voice detector's file, downloaded first if it is not there yet.
@@ -380,10 +424,14 @@ pub struct TranscribeRequest {
     pub window: f64,
     /// Which model to use, e.g. "base.en".
     pub model_id: String,
+    /// "auto", "cpu" or "gpu"; omitted requests retain automatic behaviour.
+    #[serde(default)]
+    pub device: String,
 }
 
 struct LoadedModel {
     id: String,
+    use_gpu: bool,
     context: WhisperContext,
 }
 
@@ -554,15 +602,34 @@ impl Transcriber {
             .model
             .lock()
             .map_err(|_| "transcriber state poisoned".to_owned())?;
-        if loaded.as_ref().map(|model| model.id.as_str()) != Some(request.model_id.as_str()) {
+        let selected = hardware()?.select(
+            Preference::from_id(&request.device),
+            estimated_model_memory(&[&request.model_id]),
+        )?;
+        if loaded
+            .as_ref()
+            .is_none_or(|model| model.id != request.model_id || model.use_gpu != selected.use_gpu)
+        {
             // Load before overwriting: a failed load keeps the old model.
             progress(JobStage::Loading);
             cpu_backend()?;
-            let context =
-                WhisperContext::new_with_params(&model_path, WhisperContextParameters::default())
-                    .map_err(|error| format!("could not load the model: {error}"))?;
+            // A dynamically loaded Vulkan backend does not enable whisper-rs's
+            // compile-time `_gpu` feature. Its default would silently keep the
+            // encoder on the CPU even though ggml has registered a GPU.
+            let context_params = WhisperContextParameters {
+                use_gpu: selected.use_gpu,
+                ..WhisperContextParameters::default()
+            };
+            log::info!(
+                "whisper: loading {} with {}",
+                request.model_id,
+                selected.name
+            );
+            let context = WhisperContext::new_with_params(&model_path, context_params)
+                .map_err(|error| format!("could not load the model: {error}"))?;
             *loaded = Some(LoadedModel {
                 id: request.model_id.clone(),
+                use_gpu: selected.use_gpu,
                 context,
             });
         }
@@ -745,6 +812,7 @@ mod real_audio {
             source_start: 0.0,
             window: 30.0,
             model_id: "tiny.en".to_owned(),
+            device: "auto".to_owned(),
         };
         let segments = transcriber
             .transcribe(&dirs, &request, |stage| eprintln!("{stage:?}"))

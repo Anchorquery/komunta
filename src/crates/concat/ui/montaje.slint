@@ -47,6 +47,11 @@ export struct MontajeData {
     brands: [string],
     /// 0 detect, 1 Spanish, 2 Basque.
     language: int,
+    /// 0 natural pauses, 1 brisk: how much breath is left between phrases.
+    pace: int,
+    /// 0 an emphasis caption opens with one word as large as the frame
+    /// allows, 1 it does not.
+    flash: int,
     /// 0 as the kind has it, 1 from the script, 2 from the voice, 3 key
     /// phrases, 4 none.
     captions: int,
@@ -58,6 +63,10 @@ export struct MontajeData {
     models-ok: bool,
     /// Which are missing, and where to get them, when they are not.
     models-note: string,
+    processing: int,
+    processing-note: string,
+    processing-ok: bool,
+    processing-warning: bool,
     /// A montage is under way.
     busy: bool,
     error: string,
@@ -347,7 +356,7 @@ export component MontajeDialog inherits Modal {
 
     property <bool> narrow: root.width < 680px;
     property <bool> can-next: !root.data.busy && root.data.material != "";
-    property <bool> can-run: root.can-next && root.data.models-ok;
+    property <bool> can-run: root.can-next && root.data.models-ok && root.data.processing-ok;
 
     open: root.data.open;
     title: root.data.redo ? I18n.t("montaje.redoTitle") : I18n.t("montaje.build");
@@ -472,17 +481,80 @@ export component MontajeDialog inherits Modal {
             }
 
             FormRow {
+                label: I18n.upper("montaje.pace");
+                stacked: root.narrow;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    ChipRow {
+                        options: [
+                            { label: I18n.t("montaje.paceNatural"), ratio: 0 },
+                            { label: I18n.t("montaje.paceBrisk"), ratio: 0 },
+                        ];
+                        current: root.data.pace;
+                        changed(index) => { root.choice-changed("pace", index); }
+                    }
+                    Text {
+                        text: root.data.pace == 0 ? I18n.t("montaje.paceNaturalHint") : I18n.t("montaje.paceBriskHint");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            FormRow {
+                label: I18n.upper("montaje.flash");
+                stacked: root.narrow;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    ChipRow {
+                        options: [
+                            { label: I18n.t("montaje.flashOn"), ratio: 0 },
+                            { label: I18n.t("montaje.flashOff"), ratio: 0 },
+                        ];
+                        current: root.data.flash;
+                        changed(index) => { root.choice-changed("flash", index); }
+                    }
+                    Text {
+                        text: root.data.flash == 0 ? I18n.t("montaje.flashOnHint") : I18n.t("montaje.flashOffHint");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            FormRow {
                 label: I18n.upper("montaje.brand");
                 stacked: root.narrow;
                 last: true;
 
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 14px;
                     Select {
                         width: 240px;
                         options: root.data.brands;
                         current: root.data.brand;
+                        // A template just saved is chosen from Rust.
+                        follows: true;
                         changed(index) => { root.choice-changed("brand", index); }
+                    }
+                    if root.data.brand > 0: VerticalLayout {
+                        alignment: center;
+                        LinkButton {
+                            label: I18n.t("plantilla.edit");
+                            clicked => { root.action("brand-edit"); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        LinkButton {
+                            label: I18n.t("plantilla.new");
+                            clicked => { root.action("brand-new"); }
+                        }
                     }
                 }
             }
@@ -515,7 +587,6 @@ export component MontajeDialog inherits Modal {
             FormRow {
                 label: I18n.upper("montaje.language");
                 stacked: root.narrow;
-                last: true;
 
                 ChipRow {
                     options: [
@@ -525,6 +596,26 @@ export component MontajeDialog inherits Modal {
                     ];
                     current: root.data.language;
                     changed(index) => { root.choice-changed("language", index); }
+                }
+            }
+
+            FormRow {
+                label: I18n.upper("montaje.processing");
+                stacked: root.narrow;
+                last: true;
+                VerticalLayout {
+                    spacing: 6px;
+                    Select {
+                        options: [I18n.t("montaje.computeAuto"), I18n.t("montaje.computeCpu"), I18n.t("montaje.computeGpu")];
+                        current: root.data.processing;
+                        changed(index) => { root.choice-changed("processing", index); }
+                    }
+                    Text {
+                        text: root.data.processing-note;
+                        color: root.data.processing-warning ? Theme.danger : Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }

@@ -20,6 +20,7 @@
 #[cfg(feature = "chatterbox")]
 pub mod chatterbox;
 pub mod transcribe;
+pub mod processing;
 pub mod tts;
 
 pub use transcribe::Transcriber;

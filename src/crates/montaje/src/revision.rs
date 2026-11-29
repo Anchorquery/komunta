@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::entrada::{Palabra, Trabajo};
+use crate::entrada::{Palabra, Plan, Trabajo};
 use crate::linea::Linea;
 
 /// Longest stretch of someone talking to camera without B-roll.
@@ -38,10 +38,17 @@ pub enum Tipo {
     SubtituloCorto,
     /// A caption too long to read at a glance.
     SubtituloLargo,
+    /// Speech left without a caption in a captioned video.
+    VozSinSubtitulo,
     /// The same B-roll more than once.
     RecursoRepetido,
     /// A file of the material that could not be used.
     Descartado,
+    /// Something the AI noted in its plan for a person to check.
+    NotaIa,
+    /// A note that the video is not whole: a part of the script with no
+    /// recording, a file missing.
+    NotaIaImportante,
 }
 
 /// One thing the check found.
@@ -79,6 +86,7 @@ pub fn revisar(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
     avisos.extend(sin_recurso(trabajo, linea));
     avisos.extend(voz_en_off_sin_imagen(trabajo, linea));
     avisos.extend(subtitulos(linea));
+    avisos.extend(voz_sin_subtitulo(trabajo, linea));
     avisos.extend(descartados(trabajo));
     avisos.extend(repetidos(linea));
     avisos
@@ -143,15 +151,17 @@ fn voz_en_off_sin_imagen(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
         .collect()
 }
 
-/// Captions too short or too long to read. Piled ones stay on screen to
-/// the end of their group, so their own length says nothing.
+/// Captions too short or too long to read, by the time their words are
+/// on screen (an emphasised one shows them after its flash). Piled ones
+/// stay on screen to the end of their group, so their own length says
+/// nothing. They are named by their index in the plan.
 fn subtitulos(linea: &Linea) -> Vec<Aviso> {
     let mut avisos = Vec::new();
-    for (n, s) in linea.subtitulos.iter().enumerate() {
+    for s in &linea.subtitulos {
         if s.apilar.is_some() {
             continue;
         }
-        let (d, texto) = (s.fin - s.ini, &s.texto);
+        let (n, d, texto) = (s.indice, s.visible(), &s.texto);
         if d < SUBTITULO_MIN {
             avisos.push(Aviso::nuevo(
                 Tipo::SubtituloCorto,
@@ -193,6 +203,114 @@ fn descartados(trabajo: &Trabajo) -> Vec<Aviso> {
             )
         })
         .collect()
+}
+
+/// The AI's own notes on its plan, for the team to read, the important
+/// ones first: they are not the check's findings, so they weigh nothing
+/// and the AI is not asked to fix them.
+pub fn notas(plan: &Plan) -> Vec<Aviso> {
+    let mut avisos: Vec<Aviso> = plan
+        .notas
+        .iter()
+        .map(|nota| nota.trim())
+        .filter(|nota| !nota.is_empty())
+        .map(|nota| match importante(nota) {
+            Some(nota) => Aviso::nuevo(Tipo::NotaIaImportante, nota.to_owned(), None, 0.0),
+            None => Aviso::nuevo(Tipo::NotaIa, nota.to_owned(), None, 0.0),
+        })
+        .collect();
+    avisos.sort_by_key(|a| a.tipo != Tipo::NotaIaImportante);
+    avisos
+}
+
+/// A note that says the video is not whole, without its "IMPORTANTE:"
+/// mark: the AI is asked to mark them, and a part of the script left
+/// unrecorded is one even when it forgets.
+fn importante(nota: &str) -> Option<&str> {
+    let marca = "importante:";
+    if nota.get(..marca.len()).is_some_and(|m| m.eq_ignore_ascii_case(marca)) {
+        return Some(nota[marca.len()..].trim());
+    }
+    let minusculas = nota.to_lowercase();
+    let sin_grabar = ["no existe una grabación", "no está grabad", "no hay grabación", "sin grabar", "falta la grabación", "falta una grabación"];
+    sin_grabar.iter().any(|f| minusculas.contains(f)).then_some(nota)
+}
+
+/// Stretches of speech with no caption over them, in a video captioned
+/// throughout (most of what is said has a caption): a script whose
+/// captions miss a sentence leaves it unread.
+fn voz_sin_subtitulo(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
+    tramos_sin_subtitulo(trabajo, linea)
+        .into_iter()
+        .map(|(a, b)| {
+            let d = b - a;
+            let dicho = palabras_en_tramo(trabajo, linea, a, b);
+            Aviso::nuevo(
+                Tipo::VozSinSubtitulo,
+                format!("Voz sin subtítulo {d:.1} s ({a:.1}–{b:.1} s): {dicho}."),
+                Some(format!(
+                    "Entre {a:.1} y {b:.1} s se oye {dicho} sin subtítulo. Añade las líneas que \
+                     faltan, en el idioma de los demás subtítulos, ancladas a esas palabras."
+                )),
+                1.0 + d / 3.0,
+            )
+        })
+        .collect()
+}
+
+/// Where speech goes uncaptioned, to a tenth of a second: runs of at least
+/// [`PALABRAS_SIN_SUBTITULO`] spoken words (fillers aside) that no caption
+/// overlaps. None when captions cover less than half the words: then they
+/// are key phrases or titles, not the speech.
+pub fn tramos_sin_subtitulo(trabajo: &Trabajo, linea: &Linea) -> Vec<(f64, f64)> {
+    let dichas = palabras_en_linea(trabajo, linea);
+    let con_subtitulo: Vec<bool> = dichas
+        .iter()
+        .map(|&(a, b)| linea.subtitulos.iter().any(|s| s.ini < b && s.fin > a))
+        .collect();
+    let cubiertas = con_subtitulo.iter().filter(|c| **c).count();
+    if dichas.is_empty() || cubiertas * 2 < dichas.len() {
+        return Vec::new();
+    }
+    let mut tramos = Vec::new();
+    let mut tramo: Vec<(f64, f64)> = Vec::new();
+    for (palabra, cubierta) in dichas.iter().zip(&con_subtitulo) {
+        if !cubierta {
+            tramo.push(*palabra);
+            continue;
+        }
+        cerrar_tramo(&mut tramo, &mut tramos);
+    }
+    cerrar_tramo(&mut tramo, &mut tramos);
+    tramos
+}
+
+/// Fewest uncaptioned words in a row worth a warning.
+const PALABRAS_SIN_SUBTITULO: usize = 3;
+
+fn cerrar_tramo(tramo: &mut Vec<(f64, f64)>, tramos: &mut Vec<(f64, f64)>) {
+    if tramo.len() >= PALABRAS_SIN_SUBTITULO {
+        tramos.push((decima(tramo[0].0), decima(tramo[tramo.len() - 1].1)));
+    }
+    tramo.clear();
+}
+
+/// Each spoken word heard on the timeline (fillers aside), as its start
+/// and end there, in order.
+fn palabras_en_linea(trabajo: &Trabajo, linea: &Linea) -> Vec<(f64, f64)> {
+    let mut dichas: Vec<(f64, f64)> = linea
+        .trozos
+        .iter()
+        .filter(|tr| !tr.plano)
+        .flat_map(|tr| {
+            palabras(trabajo, &tr.clip)
+                .iter()
+                .filter(move |p| !p.coletilla && (tr.ini..=tr.fin).contains(&p.ini))
+                .map(move |p| (tr.t + p.ini - tr.ini, tr.t + p.fin.min(tr.fin) - tr.ini))
+        })
+        .collect();
+    dichas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    dichas
 }
 
 fn repetidos(linea: &Linea) -> Vec<Aviso> {
@@ -373,6 +491,7 @@ mod tests {
 
     fn sub(texto: &str, ini: f64, fin: f64) -> Sub {
         Sub {
+            indice: 0,
             texto: texto.into(),
             estilo: "normal".into(),
             posicion: "auto".into(),
@@ -380,6 +499,7 @@ mod tests {
             fin,
             apilar: None,
             apilar_arriba: false,
+            destello: None,
         }
     }
 
@@ -423,6 +543,7 @@ mod tests {
                 ..Analisis::default()
             },
             inventario: Inventario::default(),
+            ritmo: Default::default(),
         }
     }
 
@@ -482,6 +603,41 @@ mod tests {
     }
 
     #[test]
+    fn an_emphasis_is_read_after_its_flash() {
+        let mut l = linea(vec![trozo(0.0, 20.0)], vec![recurso("a", 0.0, 20.0)]);
+        let mut enfasis = sub("ETORKIZUNA.", 2.0, 2.6);
+        enfasis.estilo = "enfasis".into();
+        enfasis.indice = 7;
+        l.subtitulos = vec![enfasis];
+        let avisos = revisar(&trabajo(), &l);
+        assert_eq!(avisos[0].tipo, Tipo::SubtituloCorto, "{avisos:?}");
+        assert!(avisos[0].texto.starts_with("Subtítulo 7 "), "{}", avisos[0].texto);
+    }
+
+    #[test]
+    fn speech_a_captioned_video_leaves_uncaptioned_is_a_stretch() {
+        let mut l = linea(vec![trozo(0.0, 20.0)], vec![recurso("a", 0.0, 20.0)]);
+        l.subtitulos = vec![sub("uno", 0.0, 5.0), sub("dos", 5.0, 10.0), sub("tres", 10.0, 14.9), sub("y", 18.0, 19.0)];
+        let t = trabajo();
+        assert_eq!(tramos_sin_subtitulo(&t, &l), vec![(15.0, 17.8)]);
+        let avisos = revisar(&t, &l);
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert_eq!(avisos[0].tipo, Tipo::VozSinSubtitulo);
+        let instruccion = avisos[0].instruccion.as_deref().unwrap_or_default();
+        assert!(instruccion.contains("palabras 15–17: «w15 w16 w17»"), "{instruccion}");
+    }
+
+    #[test]
+    fn key_phrases_or_two_words_without_caption_are_no_stretch() {
+        let t = trabajo();
+        let mut l = linea(vec![trozo(0.0, 20.0)], vec![recurso("a", 0.0, 20.0)]);
+        l.subtitulos = vec![sub("título", 0.0, 3.0), sub("clave", 12.0, 14.0)];
+        assert!(tramos_sin_subtitulo(&t, &l).is_empty());
+        l.subtitulos = vec![sub("todo", 0.0, 4.0), sub("casi", 4.0, 8.0), sub("todo", 8.0, 12.0), sub("fin", 14.0, 20.0)];
+        assert!(tramos_sin_subtitulo(&t, &l).is_empty());
+    }
+
+    #[test]
     fn repeated_broll_is_named_once() {
         let l = linea(
             vec![trozo(0.0, 6.0)],
@@ -523,5 +679,44 @@ mod tests {
         assert_eq!(decima(0.25), 0.2);
         assert_eq!(decima(0.35), 0.3);
         assert_eq!(decima(12.34), 12.3);
+    }
+
+    #[test]
+    fn the_ais_notes_are_shown_and_weigh_nothing() {
+        let plan = Plan {
+            notas: vec![
+                "No existe una grabación del bloque de voz en off.".into(),
+                "  ".into(),
+            ],
+            ..Plan::default()
+        };
+        let avisos = notas(&plan);
+        assert_eq!(avisos.len(), 1);
+        assert_eq!(avisos[0].tipo, Tipo::NotaIaImportante);
+        assert_eq!(avisos[0].texto, "No existe una grabación del bloque de voz en off.");
+        assert!(!avisos[0].corregible());
+        assert_eq!(puntuacion(&avisos), 0.0);
+    }
+
+    #[test]
+    fn important_notes_come_first_without_their_mark() {
+        let plan = Plan {
+            notas: vec![
+                "No se aporta música.".into(),
+                "IMPORTANTE: falta el archivo del cierre.".into(),
+            ],
+            ..Plan::default()
+        };
+        let avisos = notas(&plan);
+        assert_eq!(avisos[0].tipo, Tipo::NotaIaImportante);
+        assert_eq!(avisos[0].texto, "falta el archivo del cierre.");
+        assert_eq!((avisos[1].tipo, avisos[1].texto.as_str()), (Tipo::NotaIa, "No se aporta música."));
+    }
+
+    #[test]
+    fn a_plan_keeps_its_notes_when_read() {
+        let plan: Plan =
+            serde_json::from_str(r#"{"tomas": [], "notas": ["Falta una toma."]}"#).unwrap();
+        assert_eq!(plan.notas, vec!["Falta una toma.".to_string()]);
     }
 }

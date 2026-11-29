@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::anthropic::Anthropic;
-use super::cerebro::{Conector, Fallo, Material, planificar};
+use super::cerebro::{Conector, Fallo, Material, planificar_como};
 use super::clis::{ClaudeCode, Codex, GeminiCli};
 use super::google::Google;
 use super::openai::OpenAi;
@@ -100,10 +100,22 @@ impl Cadena {
     /// Asks each planner in turn until one gives a valid plan, which is
     /// written as the job's `ia/plan.json`.
     pub fn plan(&mut self, trabajo: &Path, pedido: &str, hojas: &[PathBuf], material: Material) -> Result<Value, Fallo> {
+        self.plan_como(trabajo, pedido, hojas, material, "")
+    }
+
+    /// [`Cadena::plan`], the answers labelled `etiqueta` in `ia/`.
+    pub fn plan_como(
+        &mut self,
+        trabajo: &Path,
+        pedido: &str,
+        hojas: &[PathBuf],
+        material: Material,
+        etiqueta: &str,
+    ) -> Result<Value, Fallo> {
         let mut errores = Vec::new();
         for k in self.orden() {
             let conector = &mut self.conectores[k];
-            match planificar(conector.as_mut(), trabajo, pedido, hojas, material) {
+            match planificar_como(conector.as_mut(), trabajo, pedido, hojas, material, etiqueta) {
                 Ok(plan) => {
                     self.activo = Some(k);
                     return Ok(plan);

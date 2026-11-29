@@ -16,6 +16,7 @@ pub mod google;
 pub mod openai;
 pub mod pedido;
 pub mod proceso;
+pub mod repaso;
 pub mod validar;
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use serde_json::{Map, Value, json};
 
 pub use cadena::{Cadena, Entorno};
 pub use cerebro::{Fallo, Material};
+pub use repaso::{Nota, Repaso, repasar};
 
 use crate::estado;
 use crate::avance::Avance;
@@ -95,7 +97,7 @@ pub fn preparar(encargo: &Encargo, mut avisar: impl FnMut(Avance)) -> Result<Res
 }
 
 /// The job's contact sheets, drawn afresh from its analysis.
-fn hojas(trabajo: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub(crate) fn hojas(trabajo: &Path) -> std::io::Result<Vec<PathBuf>> {
     let inventario = Inventario::leer(trabajo)?;
     let celdas = analisis::hojas::celdas(trabajo, &inventario)?;
     analisis::hojas::generar(trabajo, &celdas)
@@ -107,7 +109,7 @@ fn esperar(trabajo: &Path, avisar: &mut impl FnMut(Avance)) -> std::io::Result<R
     Ok(Resultado::Esperando(trabajo.join("ia").join("pedido.md")))
 }
 
-fn aviso(avisar: &mut impl FnMut(Avance), fraccion: f64, mensaje: String) {
+pub(crate) fn aviso(avisar: &mut impl FnMut(Avance), fraccion: f64, mensaje: String) {
     avisar(Avance { fase: "plan".into(), fraccion, mensaje });
 }
 
@@ -122,7 +124,7 @@ fn resumen(plan: &Value) -> String {
     )
 }
 
-fn leer_json(ruta: &Path) -> Result<Value, Fallo> {
+pub(crate) fn leer_json(ruta: &Path) -> Result<Value, Fallo> {
     let texto = std::fs::read_to_string(ruta).map_err(|e| Fallo::Otro(format!("{}: {e}", ruta.display())))?;
     serde_json::from_str(&texto).map_err(|e| Fallo::Otro(format!("{}: {e}", ruta.display())))
 }

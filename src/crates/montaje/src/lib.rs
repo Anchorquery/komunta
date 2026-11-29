@@ -25,6 +25,7 @@ pub mod kit;
 pub mod linea;
 pub mod llavero;
 pub mod pedido;
+pub mod plantilla;
 pub mod plan;
 pub mod proveedores;
 pub mod proyecto;
@@ -123,6 +124,20 @@ pub fn linea_final(
     receta::aplicar(&mut trabajo, receta, if horizontal { 42 } else { 32 });
     let linea = construir_linea(&trabajo)?;
     Ok((trabajo, linea))
+}
+
+/// What the quality check finds that the AI can fix in the plan of the
+/// job in `carpeta`, laid out under `receta` for a horizontal or upright
+/// main frame: the second pass's measure. None when the plan cannot be
+/// read or laid out.
+pub fn nota_revision(carpeta: &Path, receta: &Receta, horizontal: bool) -> Option<plan::Nota> {
+    let trabajo = Trabajo::leer(carpeta).ok()?;
+    let (trabajo, linea) = linea_final(trabajo, receta, horizontal).ok()?;
+    let avisos = revision::revisar(&trabajo, &linea);
+    Some(plan::Nota {
+        puntos: revision::puntuacion(&avisos),
+        mensaje: revision::mensaje_correccion(&avisos),
+    })
 }
 
 /// Writes a project folder (`concat.json` inside `destino`) the editor

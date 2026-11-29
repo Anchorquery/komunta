@@ -37,6 +37,7 @@ import { PaneKind, Panes } from "workspace/pane-switcher.slint";
 import { ChipOption, NewProjectDialog, RecentProjectData, StartData, StartScreen } from "start.slint";
 import { TitleBar } from "title-bar.slint";
 import { MontajeData, MontajeDialog } from "montaje.slint";
+import { PlantillaData, PlantillaDialog } from "plantilla.slint";
 import { GuionBlockData, GuionChipData, GuionPanel, GuionRowData, GuionWarningData, GuionWordData } from "workspace/guion-pane.slint";
 import { AsistenteLineaData, AsistentePanel, AsistenteTareaData } from "workspace/asistente-pane.slint";
 import { PhoneEditor } from "phone/editor.slint";
@@ -175,6 +176,11 @@ export component App inherits Window {
     callback montaje-text(field: string, value: string);
     callback montaje-choice(field: string, value: int);
     callback montaje-action(name: string);
+    /// Komunta's brand template sheet; see plantilla.slint.
+    in property <PlantillaData> plantilla;
+    callback plantilla-text(field: string, value: string);
+    callback plantilla-choice(field: string, value: int);
+    callback plantilla-action(name: string);
     in property <[ChipOption]> start-aspects;
     in property <[ChipOption]> start-sizes;
     in property <[ChipOption]> start-rates;
@@ -284,6 +290,8 @@ export component App inherits Window {
     callback export-rate-changed(index: int);
     callback export-codec-changed(index: int);
     callback export-ten-bit-changed(on: bool);
+    callback export-all-changed(on: bool);
+    callback export-srt-changed(on: bool);
     callback export-hdr-changed(on: bool);
     callback export-bitrate-changed(mbps: float);
     callback export-start();
@@ -872,6 +880,23 @@ export component App inherits Window {
         action(name) => { root.montaje-action(name); }
     }
 
+    PlantillaDialog {
+        fill: root.sheets-fill;
+        inset-top: root.safe-area-insets.top;
+        inset-bottom: root.safe-area-insets.bottom;
+        inset-left: root.safe-area-insets.left;
+        inset-right: root.safe-area-insets.right;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        data: root.plantilla;
+
+        text-edited(field, value) => { root.plantilla-text(field, value); }
+        choice-changed(field, value) => { root.plantilla-choice(field, value); }
+        action(name) => { root.plantilla-action(name); }
+    }
+
     ExportDialog {
         inset-top: root.safe-area-insets.top;
         inset-bottom: root.safe-area-insets.bottom;
@@ -895,6 +920,8 @@ export component App inherits Window {
         rate-changed(index) => { root.export-rate-changed(index); }
         codec-changed(index) => { root.export-codec-changed(index); }
         ten-bit-changed(on) => { root.export-ten-bit-changed(on); }
+        all-changed(on) => { root.export-all-changed(on); }
+        srt-changed(on) => { root.export-srt-changed(on); }
         hdr-changed(on) => { root.export-hdr-changed(on); }
         bitrate-changed(mbps) => { root.export-bitrate-changed(mbps); }
         begin => { root.export-start(); }

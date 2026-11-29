@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::entrada::{Subtitulo, Trabajo};
+use crate::entrada::{Ritmo, Subtitulo, Trabajo};
 
 /// What a montage does with captions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +74,10 @@ pub struct Receta {
     pub max_cara: f64,
     /// Share of caption lines in emphasis.
     pub enfasis: f64,
+    /// How tight the cuts are.
+    pub ritmo: Ritmo,
+    /// Emphasised captions flash one word huge before they show.
+    pub gigante: bool,
 }
 
 impl Default for Receta {
@@ -93,6 +97,8 @@ impl Default for Receta {
             plano: [1.5, 2.5],
             max_cara: 6.0,
             enfasis: 0.33,
+            ritmo: Ritmo::Natural,
+            gigante: true,
         }
     }
 }
@@ -173,7 +179,7 @@ impl Receta {
         reglas.push(
             match self.subtitulos {
                 ModoSubtitulos::Documento => {
-                    "- Subtítulos: si hay documento de subtítulos, úsalo tal cual; si no, subtitula lo que se dice."
+                    "- Subtítulos: si hay documento de subtítulos, úsalo tal cual y completa en su idioma lo que diga la voz y el documento no tenga; si no, subtitula lo que se dice."
                 }
                 ModoSubtitulos::Voz => {
                     "- Subtítulos: NO los escribas; se generan solos de la voz. Deja \"subtitulos\" vacío salvo títulos."
@@ -300,6 +306,7 @@ pub fn guardar(carpeta: &Path, receta: &Receta) -> Result<(), Error> {
 /// the voice writes them when the plan brought none (the AI may still have
 /// placed titles).
 pub fn aplicar(trabajo: &mut Trabajo, receta: &Receta, max_letras: usize) {
+    trabajo.ritmo = receta.ritmo;
     match receta.subtitulos {
         ModoSubtitulos::Ninguno => trabajo.plan.subtitulos.clear(),
         ModoSubtitulos::Voz if trabajo.plan.subtitulos.is_empty() => {
@@ -407,6 +414,7 @@ mod tests {
                     .collect(),
             }),
             encuadre: None,
+            voz: None,
         });
         t.plan.tomas.push(Toma {
             clip: "a".to_owned(),

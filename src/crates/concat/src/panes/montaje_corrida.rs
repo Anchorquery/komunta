@@ -46,7 +46,13 @@ impl Corrida {
     ) -> Result<(Encargo, Project), String> {
         self.analizar(pedido, avisar)?;
         let claves = llavero::claves(&LlaveroSistema, &self.env_viejo);
-        let trabajo = montaje_plan::planificar(&self.datos, claves, pedido, &self.ia, &self.parada, avisar)?;
+        let horizontal = self
+            .formatos
+            .first()
+            .and_then(|f| montaje::Formato::de(f))
+            .is_some_and(|f| f.horizontal());
+        let trabajo =
+            montaje_plan::planificar(&self.datos, claves, pedido, &self.ia, &self.parada, horizontal, avisar)?;
         listo();
         let encargo = self.encargo(pedido, trabajo);
         let nuevo = encargo
@@ -94,6 +100,7 @@ impl Corrida {
             material: pedido.material.clone(),
             pedida: pedido.receta.id.clone(),
             peticion: pedido.peticion.clone(),
+            notas_revisadas: Vec::new(),
         }
     }
 }

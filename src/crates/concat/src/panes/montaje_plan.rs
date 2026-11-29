@@ -19,6 +19,9 @@ use crate::i18n::{t, tf};
 
 /// Plans the job of `pedido` with the providers' `claves`, telling
 /// `avisar` how it goes. Returns its folder once `ia/plan.json` is there.
+/// When the settings say so, the plan then goes back once with what the
+/// review finds to fix, laid out for a `horizontal` or upright main frame
+/// (see [`plan::repasar`]); a second pass that fails leaves the first plan.
 /// A failure is said in a sentence; a cancelled run, empty.
 pub(crate) fn planificar(
     datos: &Datos,
@@ -26,7 +29,8 @@ pub(crate) fn planificar(
     pedido: &Pedido,
     ia: &Ia,
     parada: &Parada,
-    avisar: impl FnMut(Avance),
+    horizontal: bool,
+    mut avisar: impl FnMut(Avance),
 ) -> Result<PathBuf, String> {
     let carpeta = datos.trabajos().join(&pedido.id);
     analizado(&carpeta)?;
@@ -43,9 +47,19 @@ pub(crate) fn planificar(
             parada: parada.bandera(),
         },
     };
-    match plan::preparar(&encargo, avisar) {
+    match plan::preparar(&encargo, &mut avisar) {
         Ok(Resultado::Plan { cerebro, .. }) => {
             log::info!("montaje: planned by {cerebro}");
+            if ia.repasa() && !parada.cancelada() {
+                let revisar = |trabajo: &Path| {
+                    montaje::nota_revision(trabajo, &pedido.receta_final(trabajo), horizontal)
+                };
+                match plan::repasar(&encargo, &revisar, &mut avisar) {
+                    Ok(Some(repaso)) => log::info!("montaje: second pass {repaso:?}"),
+                    Ok(None) => log::info!("montaje: nothing for a second pass"),
+                    Err(fallo) => log::warn!("montaje: second pass failed, first plan kept: {fallo}"),
+                }
+            }
             Ok(carpeta)
         }
         Ok(Resultado::Esperando(pedido)) => Err(tf("montaje.planWaiting", &[&pedido.display()])),
@@ -55,6 +69,33 @@ pub(crate) fn planificar(
             Err(fallo.to_string())
         }
     }
+}
+
+/// The montage `encargo`'s plan back to the planner once with what the
+/// review finds that it can fix: the script pane's "Corregir con IA". The
+/// new plan is kept, as a new version, only when the review scores it
+/// better; None when there was nothing to fix or no planner to ask.
+pub(crate) fn corregir(
+    datos: &Datos,
+    claves: HashMap<String, String>,
+    encargo: &montaje::Encargo,
+    ia: &Ia,
+    parada: &Parada,
+) -> Result<Option<plan::Repaso>, String> {
+    let reglas = encargo.reglas();
+    let pedido = Encargo {
+        trabajo: &encargo.trabajo,
+        plantilla: &encargo.receta.id,
+        reglas: &reglas,
+        entorno: Entorno {
+            config: datos.ajustes(ia),
+            claves,
+            cuota: datos.carpeta_cache(),
+            parada: parada.bandera(),
+        },
+    };
+    let revisar = |trabajo: &Path| encargo.nota(trabajo);
+    plan::repasar(&pedido, &revisar, |_| {}).map_err(|fallo| fallo.to_string())
 }
 
 /// Some video the job lists is in its analysis: the plan is made with the

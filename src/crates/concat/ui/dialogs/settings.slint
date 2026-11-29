@@ -100,6 +100,9 @@ export struct MontajeSettingsData {
     /// Who describes the clips.
     describer: int,
     describers: [string],
+    /// Whether the plan is reviewed and corrected once by itself: 0 yes.
+    second-pass: int,
+    second-passes: [string],
     /// Codex's model, planning or describing: empty is Codex's own.
     codex-model: string,
     /// How hard Codex thinks: 0 is Codex's own.
@@ -110,6 +113,10 @@ export struct MontajeSettingsData {
     whisper-es: int,
     whisper-eu: int,
     whispers: [string],
+    whisper-device: int,
+    whisper-devices: [string],
+    whisper-device-note: string,
+    whisper-device-warning: bool,
     /// A chosen whisper is not downloaded yet.
     whisper-missing: bool,
     /// Where the team's own recipes live.
@@ -1950,6 +1957,18 @@ export component SettingsDialog inherits Modal {
                     }
                 }
 
+                DialogSection {
+                    ruled: false;
+                    title: I18n.t("montaje.secondPass");
+                    hint: I18n.t("montaje.secondPassHint");
+
+                    Select {
+                        options: root.montaje.second-passes;
+                        current: root.montaje.second-pass;
+                        changed(index) => { root.montaje-choice("second-pass", index); }
+                    }
+                }
+
                 // Codex on the ChatGPT sign-in, no key: its model and how
                 // hard it thinks, for planning and describing alike.
                 DialogSection {
@@ -1983,6 +2002,23 @@ export component SettingsDialog inherits Modal {
                     ruled: false;
                     title: I18n.t("montaje.whisper");
                     hint: I18n.t("montaje.whisperHint");
+
+                    Text {
+                        text: I18n.t("montaje.processing");
+                        color: Theme.fg-muted;
+                        wrap: word-wrap;
+                    }
+                    Select {
+                        options: root.montaje.whisper-devices;
+                        current: root.montaje.whisper-device;
+                        changed(index) => { root.montaje-choice("whisper-device", index); }
+                    }
+                    Text {
+                        text: root.montaje.whisper-device-note;
+                        color: root.montaje.whisper-device-warning ? Theme.danger : Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
 
                     HorizontalLayout {
                         spacing: 8px;

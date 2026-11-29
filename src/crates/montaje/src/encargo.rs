@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 
 use concat_project::{DocumentSettings, Project, from_document, to_document};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::kit::Kit;
 use crate::datos::Datos;
+use crate::entrada::Trabajo;
+use crate::kit::Kit;
 use crate::proyecto::{Formato, Opciones};
 use crate::receta::Receta;
-use crate::entrada::Trabajo;
 use crate::revision::{self, Aviso};
 use crate::{Error, sondeo};
 
@@ -50,6 +50,8 @@ pub struct Encargo {
     pub pedida: String,
     /// "¿Qué quieres?", as it was asked.
     pub peticion: String,
+    /// The AI's notes someone has marked as looked at, by their text.
+    pub notas_revisadas: Vec<String>,
 }
 
 impl Encargo {
@@ -59,8 +61,26 @@ impl Encargo {
         serde_json::from_str(&texto).ok()
     }
 
-    /// Writes the link into the project folder.
+    /// Writes the link into the saved project folder, then marks the job
+    /// ready. Planning alone is not enough: the timelines and their link
+    /// must have reached disk before the job stops being in progress.
     pub fn guardar(&self, proyecto: &Path) -> Result<(), Error> {
+        self.escribir(proyecto)?;
+        let extra = json!({
+            "proyecto": proyecto,
+            "version": self.version,
+            "formatos": self.formatos,
+            "error": null,
+            "fase_fallo": null,
+            "traza": null,
+        });
+        crate::estado::guardar(&self.trabajo, "listo", extra.as_object().unwrap().clone())
+            .map_err(|e| Error::Escribir(self.trabajo.join("estado.json"), e))
+    }
+
+    /// Writes the link alone, the job left as it is: a note marked as
+    /// looked at.
+    pub fn escribir(&self, proyecto: &Path) -> Result<(), Error> {
         let ruta = proyecto.join(ARCHIVO);
         let texto = serde_json::to_string_pretty(self).expect("always serialises");
         std::fs::write(&ruta, texto).map_err(|e| Error::Escribir(ruta, e))
@@ -91,6 +111,7 @@ impl Encargo {
             kit,
             carpeta: proyecto.to_path_buf(),
             sondear: sondeo::sondear,
+            gigante: self.receta.gigante,
         })
     }
 
@@ -104,6 +125,31 @@ impl Encargo {
             .is_some_and(|f| f.horizontal());
         let (trabajo, linea) = crate::linea_final(trabajo.clone(), &self.receta, horizontal)?;
         Ok(revision::revisar(&trabajo, &linea))
+    }
+
+    /// Whether the main frame is wider than tall, or square.
+    pub fn horizontal(&self) -> bool {
+        self.formatos
+            .first()
+            .and_then(|f| Formato::de(f))
+            .is_some_and(|f| f.horizontal())
+    }
+
+    /// The rules the planner gets for this job, as the run gave them: the
+    /// recipe it was laid out with, then the request.
+    pub fn reglas(&self) -> String {
+        crate::Pedido {
+            receta: self.receta.clone(),
+            peticion: self.peticion.clone(),
+            ..crate::Pedido::default()
+        }
+        .reglas()
+    }
+
+    /// What a second pass would be asked to fix in the job's plan as it
+    /// is on disk ([`crate::nota_revision`]).
+    pub fn nota(&self, trabajo: &Path) -> Option<crate::plan::Nota> {
+        crate::nota_revision(trabajo, &self.receta, self.horizontal())
     }
 
     /// Lays the job out as a new project in `proyecto` and links it.
@@ -283,6 +329,10 @@ mod tests {
     use crate::entrada::Trabajo;
 
     fn proyecto() -> Project {
+        proyecto_con(Kit::neutro(Path::new("no-hay-fuentes")))
+    }
+
+    fn proyecto_con(kit: Kit) -> Project {
         let trabajo = Trabajo {
             plan: serde_json::from_value(json!({
                 "tomas": [{"clip": "a", "desde": 0, "hasta": 1}],
@@ -302,6 +352,7 @@ mod tests {
                 "ancho": 1080, "alto": 1920, "fps": 30.0, "audio": true
             }]}))
             .unwrap(),
+            ritmo: Default::default(),
         };
         let linea = crate::construir_linea(&trabajo).unwrap();
         let opciones = Opciones {
@@ -310,18 +361,118 @@ mod tests {
                 Formato::de("1x1").unwrap(),
             ],
             fps: 30,
-            kit: Kit::neutro(Path::new("no-hay-fuentes")),
+            kit,
             carpeta: std::env::temp_dir(),
             sondear: |_| None,
+            gigante: true,
         };
         crate::construir_proyecto(&trabajo, &linea, &opciones).unwrap()
     }
 
     #[test]
+    fn an_opening_card_comes_first_and_the_rest_after_it() {
+        let sin = proyecto();
+        let mut kit = Kit::neutro(Path::new("no-hay-fuentes"));
+        kit.aperturas
+            .insert("vertical".into(), PathBuf::from("C:/marca/apertura.png"));
+        kit.cierres
+            .insert("vertical".into(), PathBuf::from("C:/marca/cierre.png"));
+        let con = proyecto_con(kit);
+        let (antes, despues) = (&sin.timelines[0], &con.timelines[0]);
+        let apertura = despues.clips.iter().find(|c| c.name == "Apertura").unwrap();
+        assert_eq!(apertura.start, 0.0);
+        assert_eq!(apertura.duration, crate::kit::DURACION_IMAGEN);
+        assert_eq!(apertura.kind, concat_project::model::ClipKind::Image);
+        // The caption moves on by the card; the closing card follows the voice.
+        let texto = |t: &concat_project::model::Timeline| {
+            t.clips
+                .iter()
+                .find(|c| c.kind == concat_project::model::ClipKind::Text)
+                .map(|c| c.start)
+                .unwrap()
+        };
+        assert!((texto(despues) - texto(antes) - apertura.duration).abs() < 1e-9);
+        let cierre = despues.clips.iter().find(|c| c.name == "Cierre").unwrap();
+        let voz_fin = antes
+            .clips
+            .iter()
+            .filter(|c| c.kind == concat_project::model::ClipKind::Video)
+            .map(|c| c.start + c.duration)
+            .fold(0.0, f64::max);
+        assert!((cierre.start - voz_fin - apertura.duration).abs() < 1e-6);
+        // Both fade in from black; the opening one out to the video too.
+        assert_eq!(apertura.keys.len(), 4);
+        assert_eq!(cierre.keys.len(), 2);
+        // Every frame shows them: the square one takes the portrait card.
+        assert!(con.timelines[1].clips.iter().any(|c| c.name == "Apertura"));
+    }
+
+    #[test]
     fn a_link_the_engine_wrote_still_reads() {
-        let encargo: Encargo = serde_json::from_str(r#"{"motor": "C:/motor", "version": 2}"#).unwrap();
+        let encargo: Encargo =
+            serde_json::from_str(r#"{"motor": "C:/motor", "version": 2}"#).unwrap();
         assert_eq!(encargo.datos, PathBuf::from("C:/motor"));
         assert_eq!(encargo.version, 2);
+    }
+
+    #[test]
+    fn a_saved_montage_finishes_the_job_and_clears_an_old_error() {
+        let root = std::env::temp_dir().join(format!("montaje-saved-state-{}", std::process::id()));
+        let trabajo = root.join("trabajo");
+        let proyecto = root.join("proyecto");
+        std::fs::create_dir_all(&proyecto).unwrap();
+        crate::estado::guardar(
+            &trabajo,
+            "planificando",
+            json!({
+                "plantilla": "mensaje_a_camara", "error": "un intento anterior",
+                "fase_fallo": "plan", "traza": "fallo anterior"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .unwrap();
+        let encargo = Encargo {
+            trabajo: trabajo.clone(),
+            version: 1,
+            formatos: vec!["vertical".into()],
+            ..Encargo::default()
+        };
+
+        encargo.guardar(&proyecto).unwrap();
+
+        assert_eq!(Encargo::leer(&proyecto), Some(encargo));
+        let estado = crate::estado::leer(&trabajo);
+        assert_eq!(estado["estado"], "listo");
+        assert_eq!(estado["proyecto"], json!(proyecto));
+        assert_eq!(estado["version"], 1);
+        assert_eq!(estado["formatos"], json!(["vertical"]));
+        assert_eq!(estado["plantilla"], "mensaje_a_camara");
+        assert!(estado["error"].is_null());
+        assert!(estado["fase_fallo"].is_null());
+        assert!(estado["traza"].is_null());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_link_that_could_not_be_saved_does_not_finish_the_job() {
+        let root =
+            std::env::temp_dir().join(format!("montaje-unsaved-state-{}", std::process::id()));
+        let trabajo = root.join("trabajo");
+        crate::estado::guardar(&trabajo, "planificando", serde_json::Map::new()).unwrap();
+        let encargo = Encargo {
+            trabajo: trabajo.clone(),
+            ..Encargo::default()
+        };
+
+        assert!(
+            encargo
+                .guardar(&root.join("missing-project-folder"))
+                .is_err()
+        );
+        assert_eq!(crate::estado::leer(&trabajo)["estado"], "planificando");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -119,8 +119,14 @@ impl AjustesIa {
             "describer" => {
                 elegida.descripcion = ia::DESCRIPCIONES.get(indice).map(|d| (*d).to_owned())
             }
+            "second-pass" => elegida.segunda_pasada = (indice == 1).then_some(false),
             "whisper-es" => elegida.transcripcion_es = whispers.get(indice).cloned(),
             "whisper-eu" => elegida.transcripcion_eu = whispers.get(indice).cloned(),
+            "whisper-device" => {
+                elegida.transcripcion_dispositivo = ["auto", "cpu", "gpu"]
+                    .get(indice)
+                    .map(|id| (*id).to_owned());
+            }
             _ => {
                 let Some((proveedor, modelos)) = modelos else {
                     return;
@@ -291,6 +297,12 @@ impl AjustesIa {
                 .iter()
                 .map(|d| t(&format!("montaje.describer.{}", d.replace('_', "")))),
         );
+        datos.second_pass = i32::from(!ia.repasa());
+        datos.second_passes = strings(
+            ["montaje.secondPassOn", "montaje.secondPassOff"]
+                .iter()
+                .map(|k| t(k)),
+        );
         datos.codex_model = ia.modelos.get("codex").cloned().unwrap_or_default().into();
         let esfuerzo_codex = ia.esfuerzo_codex.as_deref().unwrap_or("");
         datos.codex_effort = ia::ESFUERZOS_CODEX
@@ -351,6 +363,15 @@ impl AjustesIa {
     fn publicar_whisper(&self, studio: &Studio, datos: &mut MontajeSettingsData) {
         let modelos = whispers(studio);
         let elegida = &studio.prefs.montaje.ia;
+        let device = device_status(elegida, None);
+        datos.whisper_device = device.index;
+        datos.whisper_devices = strings([
+            t("montaje.computeAuto"),
+            t("montaje.computeCpu"),
+            t("montaje.computeGpu"),
+        ].into_iter());
+        datos.whisper_device_note = device.note.into();
+        datos.whisper_device_warning = device.warning;
         let posicion = |id: Option<&String>, defecto: &str| {
             let id = id.map_or(defecto, String::as_str);
             modelos.iter().position(|m| m.id == id).unwrap_or(0)
@@ -371,6 +392,76 @@ impl AjustesIa {
             .iter()
             .any(|&i| modelos.get(i).is_some_and(|m| !m.downloaded));
         datos.whisper_missing = faltan;
+    }
+}
+
+pub(crate) struct DeviceStatus {
+    pub index: i32,
+    pub note: String,
+    pub warning: bool,
+    pub ok: bool,
+}
+
+/// A recommendation from the detected backend and an estimated model footprint.
+pub(crate) fn device_status(ia: &Ia, language: Option<&str>) -> DeviceStatus {
+    use concat_speech::{processing::Preference, transcribe};
+    let preference = Preference::from_id(ia.whisper_device());
+    let index = match preference {
+        Preference::Auto => 0,
+        Preference::Cpu => 1,
+        Preference::Gpu => 2,
+    };
+    let hardware = match transcribe::hardware() {
+        Ok(hardware) => hardware,
+        Err(error) => {
+            return DeviceStatus {
+                index,
+                note: tf("montaje.noWhisper", &[&error]),
+                warning: true,
+                ok: false,
+            };
+        }
+    };
+    let (es, eu) = ia.whisper();
+    let ids: &[&str] = if language == Some("es") {
+        &[es]
+    } else {
+        &[es, eu]
+    };
+    let required = transcribe::estimated_model_memory(ids);
+    let recommended = if hardware.gpu_fits(required) {
+        "GPU"
+    } else {
+        "CPU"
+    };
+    let selected = hardware.select(preference, required);
+    let mut lines = Vec::new();
+    match &selected {
+        Ok(device) => lines.push(tf(
+            "montaje.deviceUsing",
+            &[&format!(
+                "{} · {}",
+                if device.use_gpu { "GPU" } else { "CPU" },
+                device.name
+            )],
+        )),
+        Err(_) => lines.push(t("montaje.deviceNoGpu")),
+    }
+    lines.push(tf("montaje.deviceRecommended", &[&recommended]));
+    let low_memory = hardware.gpu.is_some() && !hardware.gpu_fits(required);
+    if low_memory {
+        let gib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_073_741_824.0);
+        lines.push(tf(
+            "montaje.deviceLowMemory",
+            &[&gib(hardware.gpu_memory.unwrap_or(0)), &gib(required)],
+        ));
+    }
+    lines.push(t("montaje.processingHint"));
+    DeviceStatus {
+        index,
+        note: lines.join("\n"),
+        warning: selected.is_err() || (low_memory && preference == Preference::Gpu),
+        ok: selected.is_ok(),
     }
 }
 

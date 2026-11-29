@@ -13,8 +13,11 @@
 //! pane reads and asks things of but never reaches into for its own
 //! fields.
 
+use std::path::{Path, PathBuf};
+
 use concat_host::export::{self, ExportSpec};
 use concat_media::ColorRange;
+use concat_project::{Command, srt};
 
 use crate::format::{bytes, eta};
 use crate::host::{on_ui, spawn};
@@ -38,6 +41,10 @@ pub enum ExportMsg {
     TenBitChanged(bool),
     /// For an HDR timeline: written HDR (true), or tone-mapped to SDR.
     HdrChanged(bool),
+    /// Every timeline of the project, one file each (true), or the open one.
+    AllChanged(bool),
+    /// A .srt of the captions beside each file.
+    SrtChanged(bool),
     /// The target bitrate field, in Mbps: the bitrate becomes a custom one.
     BitrateChanged(f32),
     /// Back to the form after a finished or failed render.
@@ -91,6 +98,19 @@ pub struct ExportPane {
     pub written: String,
     /// When the render started, for a real ETA.
     started_at: Option<std::time::Instant>,
+    /// Every timeline of the project is written, one file each, named
+    /// after it - a montage's vertical, horizontal and square at once.
+    pub all: bool,
+    /// The captions are written beside each file as a .srt.
+    pub srt: bool,
+    /// The run of several: the timelines still to write, by id.
+    queue: Vec<String>,
+    /// The timeline open before the run, opened again after it.
+    restore: Option<String>,
+    /// The files the run has written.
+    done: Vec<String>,
+    /// How many files the run writes; 0 when one file is written.
+    batch_total: usize,
 }
 
 impl Default for ExportPane {
@@ -119,6 +139,12 @@ impl Default for ExportPane {
             message: String::new(),
             written: String::new(),
             started_at: None,
+            all: true,
+            srt: false,
+            queue: Vec::new(),
+            restore: None,
+            done: Vec::new(),
+            batch_total: 0,
         }
     }
 }
@@ -154,6 +180,8 @@ impl ExportPane {
             }
             ExportMsg::TenBitChanged(on) => self.ten_bit = on,
             ExportMsg::HdrChanged(on) => self.sdr = !on,
+            ExportMsg::AllChanged(on) => self.all = on,
+            ExportMsg::SrtChanged(on) => self.srt = on,
             ExportMsg::BitrateChanged(mbps) => {
                 if mbps.is_finite() {
                     self.bitrate = ((mbps * 1000.0).round() as u32).clamp(500, 400_000);
@@ -190,16 +218,39 @@ impl ExportPane {
             ExportMsg::Overwrite => self.begin(studio, true),
             ExportMsg::Cancel => {
                 studio.host.exporter.cancel();
+                self.end_batch(studio);
                 self.phase = ExportPhase::Idle;
                 self.progress = 0.0;
             }
             ExportMsg::Progress { fraction, stage } => {
                 if self.phase == ExportPhase::Running {
                     self.progress = fraction.clamp(0.0, 1.0);
-                    self.stage = stage;
+                    self.stage = if self.batch_total > 0 {
+                        tf(
+                            "export.batchStage",
+                            &[&(self.done.len() + 1), &self.batch_total, &stage],
+                        )
+                    } else {
+                        stage
+                    };
                 }
             }
+            ExportMsg::Finished(Ok(written)) if self.batch_total > 0 => {
+                self.write_srt(studio, &written);
+                self.done.push(written);
+                if !self.queue.is_empty() {
+                    self.next_in_batch(studio);
+                    return;
+                }
+                let count = self.done.len();
+                self.written = self.done.last().cloned().unwrap_or_default();
+                self.end_batch(studio);
+                self.phase = ExportPhase::Done;
+                self.progress = 1.0;
+                studio.notify(&tf("export.batchFinished", &[&count]), false);
+            }
             ExportMsg::Finished(Ok(written)) => {
+                self.write_srt(studio, &written);
                 self.phase = ExportPhase::Done;
                 self.progress = 1.0;
                 self.written = written.clone();
@@ -227,6 +278,7 @@ impl ExportPane {
                     // Cancelled: the sheet already went back to idle.
                     return;
                 }
+                self.end_batch(studio);
                 self.phase = ExportPhase::Failed;
                 self.message = error.clone();
                 studio.notify(&tf("export.exportFailed", &[&error]), true);
@@ -401,10 +453,85 @@ impl ExportPane {
         self.begin(studio, false);
     }
 
+    /// The project's timelines, by id, when there are several to write.
+    fn batch(&self, studio: &Studio) -> Vec<String> {
+        let timelines = formats(studio);
+        if self.all && timelines.len() > 1 { timelines } else { Vec::new() }
+    }
+
+    /// Starts writing every timeline, one after another: each is opened,
+    /// written at its own size under the name and its own, and the one
+    /// open before comes back at the end.
+    fn begin_batch(&mut self, studio: &mut Studio, timelines: Vec<String>) {
+        if file_name(&self.name).is_none() {
+            self.phase = ExportPhase::Failed;
+            self.message = t("export.nameNeedsToBeAFileName");
+            return;
+        }
+        self.restore = Some(studio.project().active_timeline_id.clone());
+        self.batch_total = timelines.len();
+        self.queue = timelines;
+        self.done.clear();
+        self.next_in_batch(studio);
+    }
+
+    /// The next timeline of the run, under a name no file in the folder
+    /// has yet: a run never writes over a file.
+    fn next_in_batch(&mut self, studio: &mut Studio) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let id = self.queue.remove(0);
+        studio.selection.clear();
+        studio.apply(Command::SelectTimeline { timeline_id: id });
+        self.resolution = Self::own_rung(studio);
+        let base = file_name(&self.name).unwrap_or_else(|| "Komunta".to_owned());
+        let formato = timeline_label(&studio.timeline().name);
+        let name = file_name(&format!("{base} {formato}")).unwrap_or(base);
+        let output = unique_path(Path::new(&self.folder), &format!("{name}.mp4"));
+        self.render(studio, output.to_string_lossy().into_owned());
+    }
+
+    /// The run of several is over, done or not: the timeline open before
+    /// it is opened again.
+    fn end_batch(&mut self, studio: &mut Studio) {
+        self.queue.clear();
+        self.batch_total = 0;
+        if let Some(id) = self.restore.take()
+            && studio.project().timelines.iter().any(|t| t.id == id)
+        {
+            studio.apply(Command::SelectTimeline { timeline_id: id });
+        }
+    }
+
+    /// The open timeline's captions beside the file just written, as a
+    /// .srt of the same name, when the sheet asks for one.
+    fn write_srt(&self, studio: &mut Studio, video: &str) {
+        if !self.srt {
+            return;
+        }
+        let timeline = studio.timeline();
+        let lane = srt::busiest_title_lane(timeline);
+        let cues = srt::title_cues(timeline, lane.as_deref());
+        if cues.is_empty() {
+            return;
+        }
+        let path = Path::new(video).with_extension("srt");
+        if let Err(error) = std::fs::write(&path, srt::write(&cues)) {
+            log::warn!("export: could not write {}: {error}", path.display());
+            studio.notify(&tf("export.couldNotWriteSrt", &[&error]), true);
+        }
+    }
+
     /// [`ExportPane::start`], with `overwrite` saying the person has
     /// answered the sheet that asked about the file already there.
     fn begin(&mut self, studio: &mut Studio, overwrite: bool) {
         if studio.session.is_none() {
+            return;
+        }
+        let timelines = self.batch(studio);
+        if !timelines.is_empty() {
+            self.begin_batch(studio, timelines);
             return;
         }
         if studio.timeline().clips.is_empty() {
@@ -429,11 +556,24 @@ impl ExportPane {
             studio.confirm = Some(crate::studio::Confirm::ReplaceExport { path: output });
             return;
         }
+        self.render(studio, output);
+    }
+
+    /// Renders the open timeline to `output` on a worker; its reports come
+    /// back as messages.
+    fn render(&mut self, studio: &mut Studio, output: String) {
+        if studio.timeline().clips.is_empty() {
+            self.phase = ExportPhase::Failed;
+            self.message = t("export.nothingTimelineExport");
+            self.end_batch(studio);
+            return;
+        }
         let job = match studio.host.exporter.begin() {
             Ok(job) => job,
             Err(error) => {
                 self.phase = ExportPhase::Failed;
                 self.message = error;
+                self.end_batch(studio);
                 return;
             }
         };
@@ -511,6 +651,16 @@ impl ExportPane {
         );
     }
 
+    /// The files a run of several writes, as the sheet lists them.
+    fn batch_names(&self, studio: &Studio) -> Vec<String> {
+        let base = self.name.trim();
+        self.batch(studio)
+            .iter()
+            .filter_map(|id| studio.project().timelines.iter().find(|t| &t.id == id))
+            .map(|timeline| format!("{base} {}.mp4", timeline_label(&timeline.name)))
+            .collect()
+    }
+
     /// The sheet as Slint shows it.
     pub fn data(&self, studio: &Studio) -> ExportData {
         let (width, height) = self.size(studio);
@@ -529,6 +679,24 @@ impl ExportPane {
             // Where the file ends up: on a phone, the folder its gallery
             // shows, not the app's own that the export writes into.
             // The name as it will be written: trimmed, as `begin` trims it.
+            timelines: formats(studio).len() as i32,
+            all: self.all,
+            srt: self.srt,
+            has_captions: !srt::title_cues(studio.timeline(), None).is_empty(),
+            batch: {
+                let names = self.batch_names(studio);
+                if names.is_empty() {
+                    SharedString::new()
+                } else {
+                    format!(
+                        "{}/{}",
+                        self.folder.trim_end_matches('/'),
+                        names.join(" · ")
+                    )
+                    .into()
+                }
+            },
+            done_count: self.done.len().max(1) as i32,
             path: match platform::published_folder() {
                 Some(folder) => format!("{folder}/{}.mp4", self.name.trim()),
                 None => format!(
@@ -544,9 +712,9 @@ impl ExportPane {
                 format!("{}:{:02}", whole / 60, whole % 60).into()
             },
             contents: if titles > 0 {
-                format!("{clips} clips · {titles} titles")
+                tf("export.contentsClipsTitles", &[&clips, &titles])
             } else {
-                format!("{clips} clips")
+                tf("export.contentsClips", &[&clips])
             }
             .into(),
             resolution: self.resolution as i32,
@@ -638,6 +806,65 @@ impl ExportPane {
     }
 }
 
+/// The timelines, by id, that a run of several writes: those with clips
+/// from the same montage as the open one. "Montaje 2 · Vertical" goes with
+/// the other formats of "Montaje 2", not with an earlier version's, which
+/// would come out under the same names.
+fn formats(studio: &Studio) -> Vec<String> {
+    let project = studio.project();
+    let open = project
+        .timelines
+        .iter()
+        .find(|timeline| timeline.id == project.active_timeline_id)
+        .map(|timeline| montage_of(&timeline.name));
+    project
+        .timelines
+        .iter()
+        .filter(|timeline| !timeline.clips.is_empty())
+        .filter(|timeline| open.is_none_or(|open| montage_of(&timeline.name) == open))
+        .map(|timeline| timeline.id.clone())
+        .collect()
+}
+
+/// The montage a timeline belongs to, "Montaje 2" for "Montaje 2 ·
+/// Vertical"; `None` for one not named as a montage's format.
+fn montage_of(name: &str) -> Option<&str> {
+    name.rsplit_once('·').map(|(montage, _)| montage.trim())
+}
+
+/// What a timeline adds to the file's name in a run of several: a
+/// montage's "Montaje · Vertical" is "Vertical". The characters a file
+/// name cannot hold become a space, "9:16" as "9x16".
+fn timeline_label(name: &str) -> String {
+    let label = name.rsplit('·').next().unwrap_or(name).trim();
+    let label: String = label
+        .chars()
+        .map(|c| match c {
+            ':' => 'x',
+            c if c.is_control() || r#"/\*?"<>|"#.contains(c) => ' ',
+            c => c,
+        })
+        .collect();
+    let label = label.trim();
+    if label.is_empty() { "video".to_owned() } else { label.to_owned() }
+}
+
+/// `name` in `dir`, or the first "name (2)", "name (3)" no file has.
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|path| !path.exists())
+        .unwrap_or(first)
+}
+
 /// The typed name as the file's, or `None` for one that cannot be: empty
 /// once trimmed, a dot or two, or holding a character no file system
 /// here takes. The set is Windows' - a slash and a backslash, the colon,
@@ -659,6 +886,23 @@ mod tests {
 
     /// A name is a file's or the export does not start: trimmed, never
     /// empty, never a path, and none of the characters Windows refuses.
+    #[test]
+    fn a_timeline_names_its_file_in_a_run() {
+        assert_eq!(timeline_label("Montaje · Vertical"), "Vertical");
+        assert_eq!(timeline_label("Formato 9:16"), "Formato 9x16");
+        assert_eq!(timeline_label("  "), "video");
+    }
+
+    /// Each version of a montage is a run of its own; timelines not named
+    /// as a montage's go together.
+    #[test]
+    fn a_run_keeps_to_one_montage() {
+        assert_eq!(montage_of("Montaje 2 · Vertical"), Some("Montaje 2"));
+        assert_ne!(montage_of("Montaje 1 · 16:9"), montage_of("Montaje 2 · 16:9"));
+        assert_eq!(montage_of("Timeline 1"), None);
+        assert_eq!(montage_of("Timeline 1"), montage_of("Timeline 2"));
+    }
+
     #[test]
     fn the_file_name_is_a_file_name() {
         assert_eq!(file_name("  My cut "), Some("My cut".to_owned()));
