@@ -653,6 +653,7 @@ impl MontajePane {
         };
         crate::host::spawn(
             move || {
+                let _despierto = crate::platform::stay_awake();
                 let avisar = |avance| {
                     crate::host::on_ui(move |studio, _, _| {
                         studio.handle(Msg::Montaje(MontajeMsg::Progress(avance)));

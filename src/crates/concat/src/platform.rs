@@ -804,7 +804,7 @@ pub fn install_file_picker(picker: FilePicker) {
 /// [`install_export_publisher`].
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub struct ExportPublisher {
-    /// Where the files go, as the phone names it: "Movies/Concat".
+    /// Where the files go, as the phone names it: "Movies/Komunta".
     pub folder: String,
     /// Moves the file there and answers with its path under the phone's
     /// storage, or with why it could not, leaving the file where it was.
@@ -812,7 +812,7 @@ pub struct ExportPublisher {
     pub publish: Box<dyn Fn(&std::path::Path) -> Result<String, String> + Send + Sync>,
     /// The same for a small file that is not a video - a subtitle file -
     /// with its MIME type: moved to where the phone's file manager shows
-    /// it (Android's Download/Concat, the iPhone's Files), never over
+    /// it (Android's Download/Komunta, the iPhone's Files), never over
     /// another file, and answered with where, as the person would look
     /// for it.
     pub publish_document:
@@ -844,6 +844,63 @@ static MICROPHONE_ACCESS: std::sync::OnceLock<MicrophoneAccess> = std::sync::Onc
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn install_microphone_access(access: MicrophoneAccess) {
     let _ = MICROPHONE_ACCESS.set(access);
+}
+
+/// Turns the phone's "keep the screen on" on or off. Installed by the
+/// phone's own crate; see [`install_screen_keeper`].
+#[cfg(target_os = "android")]
+pub type ScreenKeeper = Box<dyn Fn(bool) + Send + Sync>;
+
+#[cfg(target_os = "android")]
+static SCREEN_KEEPER: std::sync::OnceLock<ScreenKeeper> = std::sync::OnceLock::new();
+
+/// Installs how a phone keeps its screen on. Once; a second call is
+/// ignored.
+#[cfg(target_os = "android")]
+pub fn install_screen_keeper(keeper: ScreenKeeper) {
+    let _ = SCREEN_KEEPER.set(keeper);
+}
+
+/// How many long jobs are running now: a montage, an export.
+static AWAKE: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// Held by a long job - a montage, an export - for as long as it runs: a
+/// phone left on the table would dim, lock and stop it half-way, so while
+/// one is held the screen stays on, as an editor's export does. The last
+/// one dropped lets it sleep again. Nothing on a desktop.
+#[must_use = "the screen stays on only while this is held"]
+pub struct Awake(());
+
+/// Keeps the screen on until the [`Awake`] is dropped.
+pub fn stay_awake() -> Awake {
+    let mut held = AWAKE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *held += 1;
+    if *held == 1 {
+        screen_on(true);
+    }
+    Awake(())
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let mut held = AWAKE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *held = held.saturating_sub(1);
+        if *held == 0 {
+            screen_on(false);
+        }
+    }
+}
+
+/// Tells the phone to keep its screen on, or to let it sleep.
+fn screen_on(on: bool) {
+    #[cfg(target_os = "android")]
+    if let Some(keep) = SCREEN_KEEPER.get() {
+        keep(on);
+    }
+    // UIKit is touched on the main thread only, which is the window's.
+    #[cfg(target_os = "ios")]
+    crate::host::on_ui(move |_, _, _| crate::ios::keep_screen_on(on));
+    let _ = on;
 }
 
 /// Opens a web address in the browser, on a phone. Installed by the phone's
@@ -899,7 +956,7 @@ pub fn microphone_allowed() -> bool {
 }
 
 /// Where a finished export ends up on this device when that is not the
-/// folder the export writes into: a phone's "Movies/Concat". None on a
+/// folder the export writes into: a phone's "Movies/Komunta". None on a
 /// desktop, and on a phone too old to be asked, where the file stays where
 /// the sheet says.
 pub fn published_folder() -> Option<&'static str> {

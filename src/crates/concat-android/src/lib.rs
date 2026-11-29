@@ -352,7 +352,7 @@ mod publisher {
         });
     }
 
-    /// `ConcatFiles.publishedFolder`: "Movies/Concat", or nothing.
+    /// `ConcatFiles.publishedFolder`: "Movies/Komunta", or nothing.
     fn published_folder(app: &AndroidApp) -> jni::errors::Result<Option<String>> {
         super::java::with_class(app, |env, _activity, class| {
             let answer = env
@@ -389,7 +389,7 @@ mod publisher {
     }
 
     /// `ConcatFiles.publishDocument`: the file's path under the phone's
-    /// storage once it is in Download/Concat, or why it could not be moved.
+    /// storage once it is in Download/Komunta, or why it could not be moved.
     fn publish_document(app: &AndroidApp, path: &Path, mime: &str) -> Result<String, String> {
         answer(super::java::with_class(app, |env, activity, class| {
             let path = env.new_string(path.to_string_lossy())?;
@@ -508,6 +508,27 @@ mod links {
     }
 }
 
+/// The screen, kept on while a montage or an export runs: the window's
+/// KEEP_SCREEN_ON flag, set and cleared through the activity.
+#[cfg(target_os = "android")]
+mod screen {
+    use slint::android::AndroidApp;
+    use slint::android::android_activity::WindowManagerFlags;
+
+    /// Hands the window's crate the way to keep the screen on.
+    pub fn install(app: &AndroidApp) {
+        let app = app.clone();
+        concat::install_screen_keeper(Box::new(move |on| {
+            let flag = WindowManagerFlags::KEEP_SCREEN_ON;
+            if on {
+                app.set_window_flags(flag, WindowManagerFlags::empty());
+            } else {
+                app.set_window_flags(WindowManagerFlags::empty(), flag);
+            }
+        }));
+    }
+}
+
 /// Called by the activity's native glue; the name is the contract.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -525,6 +546,7 @@ fn android_main(app: slint::android::AndroidApp) {
     publisher::install(&app);
     microphone::install(&app);
     links::install(&app);
+    screen::install(&app);
     if let Err(error) = concat::run() {
         log::error!("{error}");
     }

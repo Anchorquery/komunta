@@ -630,6 +630,7 @@ impl ExportPane {
         spawn(
             move || {
                 let job = job;
+                let _awake = crate::platform::stay_awake();
                 export::run_on(&request, compositor, job.cancel_flag(), |progress| {
                     let fraction = if progress.total > 0 {
                         progress.frame as f32 / progress.total as f32

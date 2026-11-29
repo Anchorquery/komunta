@@ -658,3 +658,21 @@ pub fn open_link(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Keeps the screen from dimming and locking while `on`, through
+/// UIApplication's idle timer; see `platform::stay_awake`. From the main
+/// thread only: anywhere else it says so and does nothing.
+pub fn keep_screen_on(on: bool) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("keep_screen_on: not on the main thread");
+        return;
+    }
+    // SAFETY: UIApplication's shared instance and its `idleTimerDisabled`
+    // setter, which takes a BOOL, on the main thread.
+    unsafe {
+        let app: Option<Retained<AnyObject>> = msg_send![class!(UIApplication), sharedApplication];
+        if let Some(app) = app {
+            let _: () = msg_send![&app, setIdleTimerDisabled: on];
+        }
+    }
+}

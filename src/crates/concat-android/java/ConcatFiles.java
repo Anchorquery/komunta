@@ -61,7 +61,7 @@ public class ConcatFiles extends Fragment {
     private static final String TAG = "concat-files";
 
     /**
-     * Where a finished export goes, under the phone's storage: Movies/Concat.
+     * Where a finished export goes, under the phone's storage: Movies/Komunta.
      * Null before Android 10, which has no media store an app can write
      * through without a permission; there the file stays in the app's folder.
      */
@@ -69,7 +69,7 @@ public class ConcatFiles extends Fragment {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return null;
         }
-        return Environment.DIRECTORY_MOVIES + "/Concat";
+        return Environment.DIRECTORY_MOVIES + "/Komunta";
     }
 
     /**
@@ -92,14 +92,14 @@ public class ConcatFiles extends Fragment {
     /**
      * {@link #publishVideo} for a small file that is not a video - a
      * subtitle file - of MIME type {@code mime}: moved into the phone's
-     * Download/Concat, which every file manager shows, under its own name
+     * Download/Komunta, which every file manager shows, under its own name
      * or "name (1)" where that is taken. The same two strings come back.
      */
     public static String[] publishDocument(Activity activity, String path, String mime) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return new String[] {null, "this phone has no media store to put it in"};
         }
-        return publish(activity, path, mime, Environment.DIRECTORY_DOWNLOADS + "/Concat",
+        return publish(activity, path, mime, Environment.DIRECTORY_DOWNLOADS + "/Komunta",
                 MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
     }
 
