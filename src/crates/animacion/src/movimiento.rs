@@ -316,13 +316,29 @@ pub fn efecto(clip: &Clip, efecto: Efecto, desde: f64, hasta: f64, intensidad: f
 /// where it stands in the background beneath. `intensidad` as in
 /// [`efecto`].
 pub fn parallax(fondo: &Clip, sujeto: &Clip, desde: f64, hasta: f64, intensidad: f64) -> Result<Vec<Command>, String> {
+    parallax_planos(&[fondo, sujeto], desde, hasta, intensidad)
+}
+
+/// [`parallax`] for any number of planes, farthest first: the nearer a
+/// plane, the more it grows and the farther it drifts the other way, so
+/// the planes of a photo cut by depth come apart as the eye expects. Two
+/// planes move as [`parallax`]'s background and subject.
+pub fn parallax_planos(planos: &[&Clip], desde: f64, hasta: f64, intensidad: f64) -> Result<Vec<Command>, String> {
     if !(0.2..=3.0).contains(&intensidad) {
         return Err(format!("una intensidad de {intensidad} no sirve: entre 0.2 y 3"));
     }
-    let capas = [
-        (fondo, 1.0, 1.0 + 0.08 * intensidad, 0.025 * intensidad),
-        (sujeto, 1.03, 1.03 + 0.14 * intensidad, -0.035 * intensidad),
-    ];
+    if planos.len() < 2 {
+        return Err("un parallax necesita dos planos como poco".to_owned());
+    }
+    let ultimo = (planos.len() - 1) as f64;
+    let capas = planos.iter().enumerate().map(|(n, capa)| {
+        // 0 the farthest, 1 the nearest.
+        let cerca = n as f64 / ultimo;
+        let inicio = 1.0 + 0.03 * cerca;
+        let fin = inicio + (0.08 + 0.06 * cerca) * intensidad;
+        let deriva = (0.025 - 0.06 * cerca) * intensidad;
+        (*capa, inicio, fin, deriva)
+    });
     let mut comandos = Vec::new();
     for (capa, inicio, fin, deriva) in capas {
         let escala = [
@@ -449,5 +465,34 @@ mod tests {
         assert!(crece(de("c2", KeyProperty::Scale)) > crece(de("c1", KeyProperty::Scale)));
         assert!(crece(de("c1", KeyProperty::OffsetX)) > 0.0 && crece(de("c2", KeyProperty::OffsetX)) < 0.0);
         assert!(de("c2", KeyProperty::Scale)[0] > 1.0);
+    }
+
+    #[test]
+    fn with_three_planes_each_nearer_one_moves_more() {
+        let planos: Vec<_> = (1..=3)
+            .map(|n| {
+                let mut plano = clip(0.0, 5.0);
+                plano.id = format!("p{n}");
+                plano
+            })
+            .collect();
+        let refs: Vec<&Clip> = planos.iter().collect();
+        let comandos = parallax_planos(&refs, 0.0, 5.0, 1.0).unwrap();
+        let crece = |id: &str| {
+            let v: Vec<f64> = comandos
+                .iter()
+                .filter_map(|c| match c {
+                    Command::SetClipKey { clip_id, property, value, .. }
+                        if clip_id == id && *property == KeyProperty::Scale =>
+                    {
+                        Some(*value)
+                    }
+                    _ => None,
+                })
+                .collect();
+            v[1] - v[0]
+        };
+        assert!(crece("p1") < crece("p2") && crece("p2") < crece("p3"));
+        assert!(parallax_planos(&refs[..1], 0.0, 5.0, 1.0).is_err());
     }
 }

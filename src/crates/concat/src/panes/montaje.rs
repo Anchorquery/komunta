@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
+use concat_host::AppDirs;
 use concat_project::Project;
 use montaje::avance::{Avance, Parada};
 use montaje::entrada::Ritmo;
@@ -36,6 +37,7 @@ use crate::panes::montaje_analisis;
 use crate::panes::montaje_corrida::Corrida;
 use crate::panes::plantilla::{PlantillaMsg, PlantillaPane};
 use crate::platform;
+use crate::prefs::MontajePrefs;
 use crate::studio::{Studio, home_folder};
 use crate::ui::{App, GuionPanel, MontajeData, MontajeSettingsData, PaneKind};
 
@@ -181,7 +183,7 @@ impl Default for MontajePane {
 }
 
 /// "Automático" before the recipes, which it chooses among.
-fn with_automatic(recipes: Vec<Receta>) -> Vec<Receta> {
+pub(crate) fn with_automatic(recipes: Vec<Receta>) -> Vec<Receta> {
     std::iter::once(receta::automatica())
         .chain(recipes.into_iter().filter(|r| !r.es_automatica()))
         .collect()
@@ -191,9 +193,14 @@ fn with_automatic(recipes: Vec<Receta>) -> Vec<Receta> {
 /// engine's kits, cache and settings brought over the first time it is
 /// asked for.
 pub fn datos(studio: &Studio) -> Datos {
+    datos_de(&studio.host.dirs, &studio.prefs.montaje)
+}
+
+/// [`datos`] for a run with no window: the drop box's.
+pub(crate) fn datos_de(dirs: &AppDirs, prefs: &MontajePrefs) -> Datos {
     static TRAER: Once = Once::new();
-    let datos = Datos::en(&studio.host.dirs.data);
-    TRAER.call_once(|| match datos.traer_del_motor(&motor_viejo(studio)) {
+    let datos = Datos::en(&dirs.data);
+    TRAER.call_once(|| match datos.traer_del_motor(&motor_viejo(prefs)) {
         Ok(true) => log::info!(
             "montaje: the Python engine's kits and cache brought to {}",
             datos.carpeta.display()
@@ -209,10 +216,8 @@ pub fn datos(studio: &Studio) -> Datos {
 /// The Python engine's folder, as Settings once had it or where it
 /// usually was: where its kits and cache are brought from, and its `.env`
 /// still looked in for keys.
-fn motor_viejo(studio: &Studio) -> PathBuf {
-    studio
-        .prefs
-        .montaje
+fn motor_viejo(prefs: &MontajePrefs) -> PathBuf {
+    prefs
         .motor
         .clone()
         .filter(|m| !m.trim().is_empty())
@@ -226,12 +231,22 @@ fn motor_viejo(studio: &Studio) -> PathBuf {
 /// The old engine's `.env`, for the keys not brought into the credential
 /// store yet.
 pub fn env_viejo(studio: &Studio) -> PathBuf {
-    motor_viejo(studio).join(".env")
+    env_viejo_de(&studio.prefs.montaje)
+}
+
+/// [`env_viejo`] for a run with no window.
+pub(crate) fn env_viejo_de(prefs: &MontajePrefs) -> PathBuf {
+    motor_viejo(prefs).join(".env")
 }
 
 /// The team's own recipes live beside the app's settings.
 fn recipes_folder(studio: &Studio) -> PathBuf {
-    studio.host.dirs.config.join("recetas")
+    recipes_folder_de(&studio.host.dirs)
+}
+
+/// [`recipes_folder`] for a run with no window.
+pub(crate) fn recipes_folder_de(dirs: &AppDirs) -> PathBuf {
+    dirs.config.join("recetas")
 }
 
 /// The open project's folder.

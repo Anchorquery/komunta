@@ -81,6 +81,11 @@ export global AsistentePanel {
     in property <int> agent;
     /// The choices under the field, for that agent.
     in property <[AsistenteOpcionData]> options;
+    /// Dictation: 0 ready, 1 recording, 2 transcribing.
+    in property <int> dictation;
+    /// The last take's words, and their number: each joins the field once.
+    in property <string> dictated;
+    in property <int> dictated-serial;
 
     /// The pane is on screen.
     callback shown();
@@ -94,6 +99,8 @@ export global AsistentePanel {
     callback agent-chosen(index: int);
     /// The choice at `option` set to its value at `value`.
     callback option-chosen(option: int, value: int);
+    /// The microphone button: a take begun, or ended and transcribed.
+    callback dictate();
 }
 
 // The agent's plan, above the conversation: each task with its mark.
@@ -692,6 +699,33 @@ component Enviar inherits Rectangle {
     }
 }
 
+// The microphone: a take begins, and a second press ends it and has it
+// written into the field. Red while it listens; dim while whisper works.
+component Dictar inherits Rectangle {
+    in property <int> fase;
+    callback dictate();
+
+    width: 30px;
+    height: 30px;
+    border-radius: self.width / 2;
+    background: root.fase == 1 ? Theme.danger
+        : touch.has-hover && root.fase == 0 ? Theme.raised : Colors.transparent;
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.fase == 1 ? Glyph.stop : Glyph.mic;
+        size: root.fase == 1 ? 12px : 15px;
+        tint: root.fase == 1 ? Theme.on-accent : root.fase == 2 ? Theme.fg-dim : Theme.fg;
+    }
+
+    touch := TouchArea {
+        enabled: root.fase != 2;
+        mouse-cursor: root.fase == 2 ? MouseCursor.progress : MouseCursor.pointer;
+        clicked => { root.dictate(); }
+    }
+}
+
 // The field: a card at the bottom of the pane with the person's words -
 // Enter sends, Shift+Enter starts a line - and under them the choices for
 // the next turn and the send button. It grows with the words up to six
@@ -700,10 +734,20 @@ component Enviar inherits Rectangle {
 component Composer inherits Rectangle {
     in property <bool> busy;
     in property <[AsistenteOpcionData]> opciones;
+    in property <int> dictado;
+    in property <string> dictated;
+    in property <int> dictated-serial;
 
     callback send(text: string);
     callback stop();
     callback chose(option: int, value: int);
+    callback dictate();
+
+    // A take's words join what is already written.
+    changed dictated-serial => {
+        input.text = input.text == "" ? root.dictated : input.text + " " + root.dictated;
+        input.focus();
+    }
 
     property <bool> listo: !root.busy && input.text != "";
     property <length> alto: Math.min(132px, Math.max(22px, input.preferred-height));
@@ -797,6 +841,14 @@ component Composer inherits Rectangle {
             }
 
             Rectangle { horizontal-stretch: 1; }
+
+            VerticalLayout {
+                alignment: center;
+                Dictar {
+                    fase: root.dictado;
+                    dictate => { root.dictate(); }
+                }
+            }
 
             VerticalLayout {
                 alignment: center;
@@ -928,6 +980,10 @@ export component AsistentePane inherits Pane {
             send(text) => { AsistentePanel.send(text); }
             stop => { AsistentePanel.stop(); }
             chose(option, value) => { AsistentePanel.option-chosen(option, value); }
+            dictado: AsistentePanel.dictation;
+            dictated: AsistentePanel.dictated;
+            dictated-serial: AsistentePanel.dictated-serial;
+            dictate => { AsistentePanel.dictate(); }
         }
     }
 }

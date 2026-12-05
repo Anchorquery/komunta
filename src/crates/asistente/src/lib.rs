@@ -30,6 +30,7 @@ pub mod herramienta;
 pub mod paso;
 pub mod plan;
 pub mod proveedor;
+pub mod resumen;
 pub mod traza;
 
 pub use bucle::{Fin, turno};

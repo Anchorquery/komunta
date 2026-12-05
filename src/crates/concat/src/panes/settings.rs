@@ -121,7 +121,7 @@ const VERSION_PAGE: i32 = 6;
 pub const SHORTCUTS_PAGE: i32 = 7;
 
 /// One downloadable model, as the settings sheet shows it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ModelState {
     pub id: String,
     pub name: String,

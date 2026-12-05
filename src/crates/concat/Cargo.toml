@@ -177,6 +177,8 @@ toml = "1.1"
 
 # JPEG encoding for the media artwork cache.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# A sticker Gemini draws comes back as base64.
+base64 = "0.22"
 
 [build-dependencies]
 slint-build = "1.18"

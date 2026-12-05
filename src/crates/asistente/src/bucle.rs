@@ -24,6 +24,7 @@ use crate::herramienta::{Herramienta, Salida, Tipo};
 use crate::paso::{self, aviso_de_margen, nota_del_arnes};
 use crate::plan::{self, PLAN_ESCRIBIR};
 use crate::proveedor::{Aprobacion, Ejecutor, Evento, Pedido, Persona, Proveedor};
+use crate::resumen;
 
 /// Steps without the plan written again before the AI is reminded of it.
 const RECORDAR_PLAN: usize = 3;
@@ -51,6 +52,11 @@ pub fn turno(
     limites: Limites,
 ) -> Result<Fin, String> {
     let inicio = Instant::now();
+    // A long session is summarised first, so the turn goes out short; if
+    // the summary fails the turn goes on with the whole conversation.
+    if let Err(error) = resumen::compactar(conversacion, proveedor, resumen::UMBRAL) {
+        log::warn!("asistente: the conversation was not summarised: {error}");
+    }
     let antes = conversacion.mensajes.len();
     conversacion.mensajes.push(Mensaje::del_usuario(texto));
     let mut todas = ejecutor.herramientas();

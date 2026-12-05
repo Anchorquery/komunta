@@ -10,8 +10,11 @@ use asistente::{Esfuerzo, Gemini, Generico, Proveedor};
 use montaje::Ia;
 use montaje::llavero::{self, LlaveroSistema};
 
+use concat_host::AppDirs;
+
 use crate::i18n::t;
-use crate::panes::montaje::{datos, env_viejo};
+use crate::panes::montaje::{datos_de, env_viejo_de};
+use crate::prefs::Preferences;
 use crate::studio::Studio;
 
 /// The Gemini models the agent asks, in order, before the montage's:
@@ -23,12 +26,18 @@ const GEMINI: [&str; 2] = ["gemini-3.8-flash", "gemini-3.5-flash"];
 /// The AI for the agent's next turn, or why there is none: the model
 /// chosen under the field asked first, thinking as much as chosen there.
 pub fn proveedor(studio: &Studio) -> Result<Box<dyn Proveedor>, String> {
-    let (proveedor, clave) = cuenta(studio)?;
-    let elegido = &studio.prefs.asistente;
+    proveedor_de(&studio.host.dirs, &studio.prefs)
+}
+
+/// [`proveedor`] from the app's folders and settings, with no window: what
+/// the golden tasks run with.
+pub fn proveedor_de(dirs: &AppDirs, prefs: &Preferences) -> Result<Box<dyn Proveedor>, String> {
+    let (proveedor, clave) = cuenta(prefs)?;
+    let elegido = &prefs.asistente;
     let esfuerzo = Esfuerzo::desde_id(&elegido.effort);
-    let modelos = primero(modelos_de(studio, proveedor), &elegido.model);
+    let modelos = primero(modelos_de(dirs, prefs, proveedor), &elegido.model);
     if proveedor == montaje::Proveedor::Google {
-        let cuota = datos(studio).carpeta_cache();
+        let cuota = datos_de(dirs, &prefs.montaje).carpeta_cache();
         return Ok(Box::new(Gemini::new(clave, modelos, cuota).con_esfuerzo(esfuerzo)));
     }
     log::info!("asistente: talking to {} through genai", proveedor.id());
@@ -38,19 +47,19 @@ pub fn proveedor(studio: &Studio) -> Result<Box<dyn Proveedor>, String> {
 /// The models the agent can ask, in the order it asks them when none is
 /// chosen; none without a key.
 pub fn modelos(studio: &Studio) -> Vec<String> {
-    cuenta(studio).map_or_else(|_| Vec::new(), |(proveedor, _)| modelos_de(studio, proveedor))
+    cuenta(&studio.prefs).map_or_else(|_| Vec::new(), |(proveedor, _)| modelos_de(&studio.host.dirs, &studio.prefs, proveedor))
 }
 
 /// Komunta's Google key, for an outside agent that runs on Gemini.
 pub fn clave_google(studio: &Studio) -> Option<String> {
-    llavero::clave(montaje::Proveedor::Google, &LlaveroSistema, &env_viejo(studio))
+    llavero::clave(montaje::Proveedor::Google, &LlaveroSistema, &env_viejo_de(&studio.prefs.montaje))
 }
 
 /// The provider the agent talks to and its key: the montage's, when it
 /// plans through an API whose key there is; Gemini otherwise.
-fn cuenta(studio: &Studio) -> Result<(montaje::Proveedor, String), String> {
-    let clave = |proveedor| llavero::clave(proveedor, &LlaveroSistema, &env_viejo(studio));
-    let elegido = elegido(&studio.prefs.montaje.ia);
+fn cuenta(prefs: &Preferences) -> Result<(montaje::Proveedor, String), String> {
+    let clave = |proveedor| llavero::clave(proveedor, &LlaveroSistema, &env_viejo_de(&prefs.montaje));
+    let elegido = elegido(&prefs.montaje.ia);
     if elegido != montaje::Proveedor::Google
         && let Some(clave) = clave(elegido)
     {
@@ -71,12 +80,12 @@ fn elegido(ia: &Ia) -> montaje::Proveedor {
 /// The models of `proveedor` in the order they are asked: the montage's
 /// one for an API other than Google's; for Gemini, the agent's own first,
 /// then the montage's.
-fn modelos_de(studio: &Studio, proveedor: montaje::Proveedor) -> Vec<String> {
-    let ia = &studio.prefs.montaje.ia;
+fn modelos_de(dirs: &AppDirs, prefs: &Preferences, proveedor: montaje::Proveedor) -> Vec<String> {
+    let ia = &prefs.montaje.ia;
     if proveedor != montaje::Proveedor::Google {
         return vec![ia.modelo(proveedor).to_owned()];
     }
-    let del_montaje = montaje::descripcion::modelos(proveedor, ia, &datos(studio).ajustes(ia));
+    let del_montaje = montaje::descripcion::modelos(proveedor, ia, &datos_de(dirs, &prefs.montaje).ajustes(ia));
     con_los_del_montaje(del_montaje)
 }
 

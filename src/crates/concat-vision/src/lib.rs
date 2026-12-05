@@ -45,6 +45,7 @@
 //! are undone.
 
 pub mod apply;
+pub mod depth;
 #[cfg(feature = "infer")]
 pub mod brush;
 pub mod enhance;

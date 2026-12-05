@@ -1,0 +1,7 @@
+{
+  "pedido": "Pon un título que diga «Hola» de 0 a 2 segundos. Cuando esté puesto, bórralo de la línea de tiempo: al final no tiene que quedar ningún título.",
+  "comprobaciones": [
+    {"tipo": "clips", "clase": "text", "maximo": 0},
+    {"tipo": "acabaBien"}
+  ]
+}
