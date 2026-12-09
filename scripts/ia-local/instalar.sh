@@ -9,7 +9,10 @@
 #
 #   scripts/ia-local/instalar.sh [--perfil auto|cpu|8gb|12gb|16gb|24gb]
 #        [--carpeta ~/KomuntaIA] [--ltx --hf-token hf_xxx] [--amd]
-#        [--sin-ollama] [--sin-modelos] [--agente-en-api] [--simular]
+#        [--sin-ollama] [--sin-modelos] [--agente-en-api] [--voces-euskera]
+#        [--simular]
+#
+# --voces-euskera añade la voz en euskera «Maider» al lector de Komunta.
 #
 # --simular dice lo que haría (perfil, modelos, tamaño) y escribe solo
 # ia-local.json, en la carpeta de KOMUNTA_DATOS si está definida.
@@ -24,6 +27,7 @@ sin_modelos=0
 agente_en_api=0
 amd=0
 simular=0
+voces_euskera=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -36,7 +40,8 @@ while [ $# -gt 0 ]; do
     --agente-en-api) agente_en_api=1; shift ;;
     --amd) amd=1; shift ;;
     --simular) simular=1; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    --voces-euskera) voces_euskera=1; shift ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "opción desconocida: $1" >&2; exit 2 ;;
   esac
 done
@@ -185,6 +190,16 @@ ajustes = {
 open(salida, "w", encoding="utf-8").write(j.dumps(ajustes, ensure_ascii=False, indent=2))
 ' "$perfil" "$comfy" "$arranque" "$modelo_ollama" "$agente_local" "$datos/ia-local.json"
 hecho "$datos/ia-local.json"
+
+# ── 7. Voz en euskera ─────────────────────────────────────────────────────
+if [ "$voces_euskera" = 1 ]; then
+  paso "Voz en euskera (Maider)"
+  if [ "$simular" = 1 ]; then
+    hecho "se instalaría en $(dirname "$datos")/tts-models/vits-eu-maider"
+  else
+    uv run --no-project --python 3.13 --with onnx python "$aqui/voz_euskera.py" --datos "$(dirname "$datos")"
+  fi
+fi
 
 paso "Hecho"
 echo "    Abre Komunta y pide al asistente, por ejemplo: «genera un plano recurso de 5 s de una ciudad al amanecer»."

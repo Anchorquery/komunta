@@ -25,4 +25,4 @@ pub mod respaldo;
 
 pub use config::Config;
 pub use flujo::Flujo;
-pub use generador::{Formato, Generador, Hecho, Pedido, Via, fotogramas};
+pub use generador::{Formato, Generador, Hecho, Pedido, Via, arrancar, fotogramas};

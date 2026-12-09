@@ -317,6 +317,9 @@ impl MontajePane {
             }
             MontajeMsg::Done(result) => self.done(result, studio),
             MontajeMsg::SettingEdited(field, value) => self.ajustes.editado(&field, value, studio),
+            MontajeMsg::SettingChoice(field, value) if field.starts_with("local-") => {
+                super::montaje_ia_local::elegido(&field, value, studio)
+            }
             MontajeMsg::SettingChoice(field, value) => self.ajustes.elegido(&field, value, studio),
             MontajeMsg::SettingAction(name) => match name.as_str() {
                 "recipes" => {
@@ -327,6 +330,7 @@ impl MontajePane {
                     let folder = datos(studio).carpeta;
                     reveal(studio, &folder);
                 }
+                _ if super::montaje_ia_local::accion(&name, studio) => {}
                 _ => self.ajustes.accion(&name, studio),
             },
             MontajeMsg::Tested(proveedor, resultado) => self.ajustes.probado(proveedor, resultado),
@@ -783,6 +787,7 @@ impl MontajePane {
             ..MontajeSettingsData::default()
         };
         self.ajustes.publicar(studio, &mut data);
+        super::montaje_ia_local::publicar(studio, &mut data);
         data
     }
 }

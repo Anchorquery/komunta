@@ -616,7 +616,7 @@ fn redondo(gb: f64) -> f64 {
 
 /// Arranca `programa` (un `.bat`, `.cmd`, `.ps1`, `.sh` o ejecutable) sin
 /// esperarlo.
-fn arrancar(programa: &Path) -> std::io::Result<()> {
+pub fn arrancar(programa: &Path) -> std::io::Result<()> {
     let extension = programa
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase());

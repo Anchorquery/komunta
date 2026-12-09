@@ -121,6 +121,15 @@ export struct MontajeSettingsData {
     whisper-missing: bool,
     /// Where the team's own recipes live.
     recipes: string,
+    /// Local AI (ComfyUI and Ollama), as the installer left it.
+    local-installed: bool,
+    local-status: string,
+    /// Who the agent thinks with: 0 the API, 1 Ollama.
+    local-agent: int,
+    local-agents: [string],
+    /// When local cannot: 0 Google, 1 nothing.
+    local-fallback: int,
+    local-fallbacks: [string],
 }
 
 export struct SettingsData {
@@ -2098,6 +2107,76 @@ export component SettingsDialog inherits Modal {
                             glyph: Glyph.folder;
                             clicked => { root.montaje-action("recipes"); }
                         }
+                    }
+                }
+
+                DialogSection {
+                    ruled: false;
+                    title: I18n.t("montaje.localAi");
+                    hint: I18n.t("montaje.localAiHint");
+
+                    Text {
+                        text: root.montaje.local-status;
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            min-width: 80px;
+                            text: I18n.t("montaje.localAgent");
+                            color: Theme.fg-muted;
+                            vertical-alignment: center;
+                        }
+
+                        Select {
+                            options: root.montaje.local-agents;
+                            current: root.montaje.local-agent;
+                            changed(index) => { root.montaje-choice("local-agent", index); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            min-width: 80px;
+                            text: I18n.t("montaje.localFallback");
+                            color: Theme.fg-muted;
+                            vertical-alignment: center;
+                        }
+
+                        Select {
+                            options: root.montaje.local-fallbacks;
+                            current: root.montaje.local-fallback;
+                            changed(index) => { root.montaje-choice("local-fallback", index); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Button {
+                            label: I18n.t("montaje.localStart");
+                            enabled: root.montaje.local-installed;
+                            clicked => { root.montaje-action("local-start"); }
+                        }
+
+                        Button {
+                            label: I18n.t("montaje.localOpen");
+                            clicked => { root.montaje-action("local-open"); }
+                        }
+
+                        Button {
+                            label: I18n.t("montaje.localFlows");
+                            glyph: Glyph.folder;
+                            clicked => { root.montaje-action("local-flows"); }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
                     }
                 }
             }

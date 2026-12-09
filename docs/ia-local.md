@@ -13,6 +13,7 @@ como respaldo, siempre preguntando antes.
 | Más fluidez o cámara lenta (interpolar) | FILM en ComfyUI | no hay |
 | Quitar el fondo de una imagen | BiRefNet en ComfyUI | no hay |
 | Cerebro del agente | Qwen 3.5 (u otro) en Ollama | Gemini, Claude o GPT, como hasta ahora |
+| Voz en off en euskera (lector) | Maider (HiTZ, VITS) con `-VocesEuskera` | no hay |
 
 Todos los modelos locales de serie tienen licencia Apache-2.0, MIT o BSD, y
 se pueden usar en trabajos para clientes. LTX-2.5 es opcional y tiene su propia
@@ -67,6 +68,7 @@ Opciones útiles:
 | `-Ltx -HfToken hf_...` | `--ltx --hf-token hf_...` | añadir LTX-2.5 (hay que pedir acceso en Hugging Face) |
 | `-AgenteEnApi` | `--agente-en-api` | el agente sigue con Gemini o Claude; Ollama queda instalado |
 | `-SinOllama`, `-SinModelos` | `--sin-ollama`, `--sin-modelos` | saltar partes |
+| `-VocesEuskera` | `--voces-euskera` | añadir la voz en euskera «Maider» al lector (ver abajo) |
 | | `--simular` | ver qué bajaría y cuánto ocupa, sin instalar nada |
 
 ## Usarlo en Komunta
@@ -106,13 +108,47 @@ Ollama suelta el modelo a los 5 minutos sin uso, y ComfyUI descarga a la RAM lo
 que no cabe, así que funciona; pero con 8-12 GB lo más rápido es que el agente
 vaya por API (`-AgenteEnApi`) y la tarjeta quede para generar.
 
+## Ajustes › Montaje e IA › IA local
+
+La misma página de Ajustes donde se eligen las API tiene, al final, la sección
+**IA local**:
+
+- **Estado**: perfil instalado, cuántos flujos tienen ya sus modelos y el
+  modelo del agente. Se lee de `ia-local.json` y de la carpeta de ComfyUI, sin
+  llamar a la red. Si no está instalado, dice qué ejecutar.
+- **Agente**: «Piensa con la API elegida arriba» o «Piensa en local con
+  Ollama». Cambia `agente_local`; vale para la siguiente conversación.
+- **Si lo local no puede**: usar Google (pregunta antes, cuesta) o nada.
+  Cambia `respaldo.api`.
+- Botones **Arrancar ComfyUI**, **Abrir ComfyUI** (en el navegador) y
+  **Flujos propios** (abre la carpeta de los flujos del equipo).
+
+## Voz en euskera
+
+Para la voz en off, el lector de Komunta (Kokoro, Pocket, Chatterbox) no habla
+euskera. Con `-VocesEuskera` (`--voces-euskera` en Linux) el instalador añade
+**Maider**, la voz femenina de HiTZ (VITS, en su versión para espeak-ng
+`Phoonnx/vits-eu-maider-espeak-v2`): la baja, comprueba su huella SHA-256, la
+convierte al formato de sherpa-onnx y la deja en
+`<datos de Komunta>/tts-models/vits-eu-maider/`. Después aparece en el lector
+como un modelo más, «Maider (euskara)», con su voz; no se descarga desde la
+app. Para añadirla después, ejecuta el instalador otra vez solo con eso
+(`-SinModelos -SinOllama -VocesEuskera`).
+
+Antes de usarla en trabajos para clientes, revisa la licencia en la ficha del
+modelo en Hugging Face. La voz masculina de HiTZ (Antton) no se incluye: usa
+su propio procesador de texto (aHoTTS) en vez de espeak-ng y no la lee
+sherpa-onnx. La transcripción en euskera ya estaba: Whisper `large-v3-eu` en
+Ajustes › Transcriptor.
+
 ## El agente en local (Ollama)
 
 Con `agente_local: true` en `ia-local.json` (lo pone el instalador) el panel
 del asistente habla con el modelo de Ollama en vez de con Gemini o Claude: no
 sale nada del ordenador y no hay cuota. El selector de modelo del panel enseña
 el de Ollama. Ollama debe escuchar en `127.0.0.1:11434`, como viene. Para
-volver a la API, pon `"agente_local": false`.
+volver a la API, elige «Piensa con la API» en Ajustes › Montaje e IA › IA
+local (o pon `"agente_local": false`).
 
 Los modelos pequeños se equivocan más con las herramientas que Gemini o Claude.
 En tareas largas (montajes con muchos pasos) conviene la API; para encargos

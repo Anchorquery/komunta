@@ -45,7 +45,7 @@ use concat_host::{AppDirs, SingleFlight, projects};
 use serde::{Deserialize, Serialize};
 use sherpa_onnx::{
     GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig,
-    OfflineTtsModelConfig, OfflineTtsPocketModelConfig,
+    OfflineTtsModelConfig, OfflineTtsPocketModelConfig, OfflineTtsVitsModelConfig,
 };
 
 use crate::{DownloadProgress, JobStage};
@@ -63,6 +63,10 @@ pub enum Family {
     /// Resemble's Chatterbox Turbo: a voice is a reference recording,
     /// and the engine is ONNX Runtime rather than sherpa.
     Chatterbox,
+    /// A single-speaker VITS/Piper voice read with espeak-ng phonemes:
+    /// Komunta's Basque voices. Not downloaded here; the local AI
+    /// installer (`scripts/ia-local`) converts and puts it in place.
+    Vits,
 }
 
 /// The family a model id belongs to, by the bundle's name.
@@ -71,6 +75,8 @@ pub fn family_of(id: &str) -> Family {
         Family::Pocket
     } else if id.starts_with("chatterbox") {
         Family::Chatterbox
+    } else if id.starts_with("vits-") {
+        Family::Vits
     } else {
         Family::Kokoro
     }
@@ -99,6 +105,15 @@ struct KnownModel {
 /// conversion of Kyutai's 100M model: English, and it reads in any voice
 /// it is given a few seconds of.
 const KNOWN_MODELS: &[KnownModel] = &[
+    KnownModel {
+        id: MAIDER_ID,
+        label: "Maider (euskara)",
+        blurb: "Basque female voice (HiTZ's Maider, VITS). Installed by scripts/ia-local with --voces-euskera.",
+        approx_bytes: 63_221_984,
+        // Never fetched by `download_model`: the installer checks the
+        // network's own digest before converting it.
+        sha256: "",
+    },
     #[cfg(feature = "chatterbox")]
     KnownModel {
         id: crate::chatterbox::BUNDLE_ID,
@@ -210,6 +225,12 @@ pub const CHATTERBOX_VOICES: &[(i32, &str, Option<&str>)] = &[
     (CHATTERBOX_CLONE, "chatterbox_clone", None),
 ];
 
+/// The Basque voice bundle the local AI installer writes.
+pub const MAIDER_ID: &str = "vits-eu-maider";
+
+/// The VITS voices, one per bundle, out of the other families' ranges.
+pub const VITS_VOICES: &[(i32, &str)] = &[(3000, "eusk_maider")];
+
 /// A recording of the caller's choosing, read by Chatterbox.
 pub const CHATTERBOX_CLONE: i32 = 2099;
 
@@ -230,6 +251,8 @@ pub fn voice_family(voice: i32) -> Option<Family> {
         Some(Family::Pocket)
     } else if CHATTERBOX_VOICES.iter().any(|(id, _, _)| *id == voice) {
         Some(Family::Chatterbox)
+    } else if VITS_VOICES.iter().any(|(id, _)| *id == voice) {
+        Some(Family::Vits)
     } else {
         None
     }
@@ -252,6 +275,12 @@ fn voice_name(voice: i32) -> Option<&'static str> {
                 .iter()
                 .find(|(id, _, _)| *id == voice)
                 .map(|(_, name, _)| *name)
+        })
+        .or_else(|| {
+            VITS_VOICES
+                .iter()
+                .find(|(id, _)| *id == voice)
+                .map(|(_, name)| *name)
         })
 }
 
@@ -590,6 +619,12 @@ impl Speech {
                             avatar: None,
                         }),
                 )
+                .chain(VITS_VOICES.iter().map(|(id, name)| VoiceInfo {
+                    id: *id,
+                    name: (*name).to_owned(),
+                    family: Family::Vits,
+                    avatar: None,
+                }))
                 .collect(),
         })
     }
@@ -612,6 +647,13 @@ impl Speech {
         #[cfg(feature = "chatterbox")]
         if family_of(id) == Family::Chatterbox {
             return crate::chatterbox::download(&destination, cancel, &mut progress);
+        }
+        if family_of(id) == Family::Vits {
+            return if onnx_file(&destination).is_some() {
+                Ok(())
+            } else {
+                Err("this voice is installed by the local AI installer: scripts/ia-local, with --voces-euskera".to_owned())
+            };
         }
         if onnx_file(&destination).is_some() {
             return Ok(());
@@ -820,6 +862,7 @@ impl Speech {
                 Ok(match family {
                     Family::Kokoro => Engine::Sherpa(load_kokoro(&dir, accelerated)?),
                     Family::Pocket => Engine::Sherpa(load_pocket(&dir, accelerated)?),
+                    Family::Vits => Engine::Sherpa(load_vits(&dir, accelerated)?),
                     #[cfg(feature = "chatterbox")]
                     Family::Chatterbox => Engine::Chatterbox(Box::new(
                         crate::chatterbox::Engine::load(&dir, accelerated)?,
@@ -950,6 +993,13 @@ impl Speech {
         let generation = match family {
             Family::Kokoro => GenerationConfig {
                 sid: request.voice,
+                speed,
+                silence_scale,
+                ..Default::default()
+            },
+            // One speaker per bundle: the voice id only picked the bundle.
+            Family::Vits => GenerationConfig {
+                sid: 0,
                 speed,
                 silence_scale,
                 ..Default::default()
@@ -1263,6 +1313,39 @@ fn load_kokoro(dir: &Path, accelerated: bool) -> Result<OfflineTts, String> {
         .ok_or_else(|| "the speech engine failed to load - try re-downloading the model".to_owned())
 }
 
+/// A VITS bundle as the installer leaves it: the network with sherpa's
+/// metadata, `tokens.txt` and `espeak-ng-data/`.
+fn load_vits(dir: &Path, accelerated: bool) -> Result<OfflineTts, String> {
+    let network = onnx_file(dir).ok_or_else(|| {
+        "the voice folder has no .onnx network - run the installer again".to_owned()
+    })?;
+    let tokens = dir.join("tokens.txt");
+    let data = dir.join("espeak-ng-data");
+    if !tokens.is_file() || !data.is_dir() {
+        return Err(
+            "the voice folder lacks tokens.txt or espeak-ng-data - run the installer again"
+                .to_owned(),
+        );
+    }
+    let config = OfflineTtsConfig {
+        model: OfflineTtsModelConfig {
+            vits: OfflineTtsVitsModelConfig {
+                model: Some(network.to_string_lossy().into_owned()),
+                tokens: Some(tokens.to_string_lossy().into_owned()),
+                data_dir: Some(data.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            num_threads: threads(),
+            provider: Some(provider(accelerated).to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    OfflineTts::create(&config).ok_or_else(|| {
+        "the speech engine failed to load the voice - run the installer again".to_owned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1360,6 +1443,8 @@ mod tests {
         assert_eq!(voice_family(POCKET_CLONE), Some(Family::Pocket));
         assert_eq!(voice_family(CHATTERBOX_CLONE), Some(Family::Chatterbox));
         assert_eq!(family_of("chatterbox-turbo-q8"), Family::Chatterbox);
+        assert_eq!(family_of(MAIDER_ID), Family::Vits);
+        assert_eq!(voice_family(3000), Some(Family::Vits));
         assert!(is_clone(POCKET_CLONE) && is_clone(CHATTERBOX_CLONE) && !is_clone(3));
         assert_eq!(voice_family(53), None);
         assert_eq!(voice_family(-1), None);

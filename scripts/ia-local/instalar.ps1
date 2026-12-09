@@ -20,6 +20,7 @@
 #   ... -Ltx -HfToken hf_xxx         # añadir LTX-2.5 (acceso aprobado en Hugging Face)
 #   ... -SinOllama -SinModelos       # saltar partes
 #   ... -AgenteEnApi                 # el agente sigue con Gemini/Claude; Ollama solo instalado
+#   ... -VocesEuskera                # añadir la voz en euskera «Maider» al lector
 
 [CmdletBinding()]
 param(
@@ -31,7 +32,8 @@ param(
     [switch]$SinOllama,
     [switch]$SinModelos,
     [switch]$AgenteEnApi,
-    [switch]$Amd
+    [switch]$Amd,
+    [switch]$VocesEuskera
 )
 
 $ErrorActionPreference = "Stop"
@@ -186,6 +188,13 @@ $json = Join-Path $datos "ia-local.json"
 # Sin BOM: Windows PowerShell 5.1 lo pone con -Encoding UTF8.
 [System.IO.File]::WriteAllText($json, ($ajustes | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
 Hecho $json
+
+# ── 8. Voz en euskera ───────────────────────────────────────────────────
+if ($VocesEuskera) {
+    Paso "Voz en euskera (Maider)"
+    & $uv run --no-project --python 3.13 --with onnx python (Join-Path $aqui "voz_euskera.py") --datos (Split-Path -Parent $datos)
+    if ($LASTEXITCODE -ne 0) { Aviso "la voz no se instaló; lo demás está listo" } else { Hecho "listo" }
+}
 
 Paso "Hecho"
 Write-Host "    Abre Komunta y pide al asistente, por ejemplo: «genera un plano recurso de 5 s de una ciudad al amanecer»."

@@ -143,6 +143,17 @@ impl Config {
         }
     }
 
+    /// Escribe la configuración en `ruta` (la página de Ajustes la cambia).
+    pub fn guardar(&self, ruta: &Path) -> Result<(), String> {
+        if let Some(carpeta) = ruta.parent() {
+            std::fs::create_dir_all(carpeta)
+                .map_err(|error| format!("no se puede crear {}: {error}", carpeta.display()))?;
+        }
+        let texto = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
+        std::fs::write(ruta, texto)
+            .map_err(|error| format!("no se puede escribir {}: {error}", ruta.display()))
+    }
+
     /// La carpeta `models` de ComfyUI, si se sabe.
     pub fn modelos(&self) -> Option<PathBuf> {
         self.comfy
@@ -212,6 +223,21 @@ mod tests {
         let config = Config::cargar(&ruta).unwrap();
         let _ = std::fs::remove_file(&ruta);
         assert_eq!(config.perfil.as_deref(), Some("8gb"));
+    }
+
+    #[test]
+    fn what_is_saved_reads_back_the_same() {
+        let ruta = std::env::temp_dir().join(format!(
+            "komunta-guardar-{}/ia-local.json",
+            std::process::id()
+        ));
+        let mut config = Config::default();
+        config.agente_local = true;
+        config.ollama.modelo = Some("qwen3.5:9b".into());
+        config.respaldo.api = "ninguna".into();
+        config.guardar(&ruta).unwrap();
+        assert_eq!(Config::cargar(&ruta).unwrap(), config);
+        let _ = std::fs::remove_dir_all(ruta.parent().unwrap());
     }
 
     #[test]
