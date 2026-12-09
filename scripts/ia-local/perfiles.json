@@ -1,0 +1,263 @@
+{
+  "_nota": "Lo leen instalar.ps1 e instalar.sh. Revisado en diciembre de 2026: los archivos y tamaños son los de los repositorios de Comfy-Org, Lightricks y xinntao.",
+  "comfyui": {
+    "repositorio": "https://github.com/Comfy-Org/ComfyUI",
+    "torch_nvidia": "https://download.pytorch.org/whl/cu130",
+    "torch_rocm_linux": "https://download.pytorch.org/whl/rocm7.2",
+    "python": "3.13"
+  },
+  "paquetes": {
+    "wan22_5b": {
+      "nombre": "Wan 2.2 TI2V 5B: texto e imagen a vídeo, 720p a 24 fps",
+      "licencia": "Apache-2.0",
+      "modelos": [
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "wan2.2_ti2v_5B_fp16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+          "bytes": 9999658848
+        },
+        {
+          "carpeta": "text_encoders",
+          "archivo": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "bytes": 6735906897
+        },
+        {
+          "carpeta": "vae",
+          "archivo": "wan2.2_vae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors",
+          "bytes": 1409400960
+        }
+      ]
+    },
+    "wan22_14b": {
+      "nombre": "Wan 2.2 A14B (fp8) con LightX2V a 4 pasos: la mejor calidad de Wan, 720p a 16 fps",
+      "licencia": "Apache-2.0",
+      "modelos": [
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+          "bytes": 14293923632
+        },
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "bytes": 14293923632
+        },
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+          "bytes": 14294742832
+        },
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+          "bytes": 14294742832
+        },
+        {
+          "carpeta": "loras",
+          "archivo": "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "bytes": 1226977424
+        },
+        {
+          "carpeta": "loras",
+          "archivo": "wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "bytes": 1226977424
+        },
+        {
+          "carpeta": "loras",
+          "archivo": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+          "bytes": 1226977424
+        },
+        {
+          "carpeta": "loras",
+          "archivo": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+          "bytes": 1226977424
+        },
+        {
+          "carpeta": "text_encoders",
+          "archivo": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "bytes": 6735906897
+        },
+        {
+          "carpeta": "vae",
+          "archivo": "wan_2.1_vae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "bytes": 253815318
+        }
+      ]
+    },
+    "z_image": {
+      "nombre": "Z-Image Turbo: texto a imagen en 8 pasos, buen texto dentro de la imagen",
+      "licencia": "Apache-2.0",
+      "modelos": [
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "z_image_turbo_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+          "bytes": 12309866400
+        },
+        {
+          "carpeta": "text_encoders",
+          "archivo": "qwen_3_4b.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors",
+          "bytes": 8044982048
+        },
+        {
+          "carpeta": "vae",
+          "archivo": "ae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors",
+          "bytes": 335304388
+        }
+      ]
+    },
+    "utilidades": {
+      "nombre": "Ampliar (Real-ESRGAN x4), interpolar (FILM) y quitar fondo (BiRefNet)",
+      "licencia": "BSD-3-Clause, Apache-2.0, MIT",
+      "modelos": [
+        {
+          "carpeta": "upscale_models",
+          "archivo": "RealESRGAN_x4plus.pth",
+          "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+          "bytes": 67040989
+        },
+        {
+          "carpeta": "frame_interpolation",
+          "archivo": "film_net_fp16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/frame_interpolation/resolve/main/frame_interpolation/film_net_fp16.safetensors",
+          "bytes": null
+        },
+        {
+          "carpeta": "background_removal",
+          "archivo": "birefnet.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors",
+          "bytes": null
+        }
+      ]
+    },
+    "ltx25": {
+      "nombre": "LTX-2.5 22B (int8): vídeo con audio hasta 4K. Opcional: repositorio con acceso aprobado en Hugging Face y licencia LTX-2 Community (gratis por debajo de 10 M$ de facturación)",
+      "licencia": "LTX-2 Community",
+      "token": true,
+      "modelos": [
+        {
+          "carpeta": "diffusion_models",
+          "archivo": "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+          "bytes": 21504034224
+        },
+        {
+          "carpeta": "text_encoders",
+          "archivo": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+          "bytes": 15372969374
+        },
+        {
+          "carpeta": "vae",
+          "archivo": "ltx-2.5-video-vae-bf16.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-video-vae-bf16.safetensors",
+          "bytes": 1472223346
+        },
+        {
+          "carpeta": "vae",
+          "archivo": "ltx-2.5-audio-vae-bf16.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-audio-vae-bf16.safetensors",
+          "bytes": 364866540
+        },
+        {
+          "carpeta": "latent_upscale_models",
+          "archivo": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+          "bytes": 995778752
+        }
+      ]
+    }
+  },
+  "perfiles": {
+    "cpu": {
+      "descripcion": "Sin tarjeta NVIDIA/AMD útil: solo utilidades en local; vídeo e imagen por la API de respaldo",
+      "paquetes": [
+        "utilidades"
+      ],
+      "ollama": "qwen3.5:4b",
+      "comfy_args": [
+        "--cpu"
+      ],
+      "flujos": {}
+    },
+    "8gb": {
+      "descripcion": "8 GB de VRAM (RTX 3060 Ti/4060...): Wan 5B y Z-Image con descarga a RAM",
+      "paquetes": [
+        "wan22_5b",
+        "z_image",
+        "utilidades"
+      ],
+      "ollama": "qwen3.5:4b",
+      "comfy_args": [
+        "--lowvram"
+      ],
+      "flujos": {
+        "video_texto": "wan22_5b_texto",
+        "video_imagen": "wan22_5b_imagen",
+        "imagen": "z_image_turbo"
+      }
+    },
+    "12gb": {
+      "descripcion": "12 GB de VRAM (RTX 3060 12G/4070...): Wan 5B y Z-Image",
+      "paquetes": [
+        "wan22_5b",
+        "z_image",
+        "utilidades"
+      ],
+      "ollama": "qwen3.5:9b",
+      "comfy_args": [],
+      "flujos": {
+        "video_texto": "wan22_5b_texto",
+        "video_imagen": "wan22_5b_imagen",
+        "imagen": "z_image_turbo"
+      }
+    },
+    "16gb": {
+      "descripcion": "16 GB de VRAM (RTX 4060 Ti 16G/4080/5070 Ti...): Wan 14B a 4 pasos, y el 5B para pruebas rápidas",
+      "paquetes": [
+        "wan22_5b",
+        "wan22_14b",
+        "z_image",
+        "utilidades"
+      ],
+      "ollama": "qwen3.5:9b",
+      "comfy_args": [],
+      "flujos": {
+        "video_texto": "wan22_14b_texto",
+        "video_imagen": "wan22_14b_imagen",
+        "imagen": "z_image_turbo"
+      }
+    },
+    "24gb": {
+      "descripcion": "24 GB o más (RTX 3090/4090/5090...): todo, y LTX-2.5 si se pide con -Ltx",
+      "paquetes": [
+        "wan22_5b",
+        "wan22_14b",
+        "z_image",
+        "utilidades"
+      ],
+      "ollama": "qwen3.5:27b",
+      "comfy_args": [],
+      "flujos": {
+        "video_texto": "wan22_14b_texto",
+        "video_imagen": "wan22_14b_imagen",
+        "imagen": "z_image_turbo"
+      }
+    }
+  }
+}

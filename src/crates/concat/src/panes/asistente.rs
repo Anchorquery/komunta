@@ -60,6 +60,9 @@ Todo lo que hagas en un turno se deshace con un solo Ctrl+Z. \
 Si el proyecto se montó con IA, recortar el montaje (palabras, tomas, subtítulos, recursos) se hace en su guion, con la familia guion: \
 esos cambios se ven en el panel Guion, no entran en el Ctrl+Z del turno y llegan al vídeo con guion_aplicar, que se hace al acabar el turno. \
 Montar o rehacer con IA (familia montaje) también empieza al acabar el turno, y gasta: pídelo solo si la persona lo quiere. \
+Para crear material que no hay (un plano recurso, un fondo, una imagen, un clip a partir del fotograma actual) o mejorar el que hay \
+(ampliar resolución, más fluidez, quitar el fondo de una imagen) está la familia generativa: va en este ordenador con ComfyUI y tarda minutos, \
+así que úsala cuando la persona lo pida o lo acepte; escribe los prompts en inglés, concretos, y pon el resultado con clip_add. \
 Contesta en el idioma de la persona, también en euskera.";
 
 /// Everything that can happen to the chat.

@@ -213,6 +213,10 @@ prompt pide escribir el plan primero.
   `guion_toma_quitar`, `guion_toma_mover`, `guion_subtitulo_cambiar`,
   `guion_subtitulo_quitar`, `guion_recurso_quitar`, `guion_descartar`,
   `guion_versiones`, `guion_volver`, `guion_aplicar`.
+- `generativa` ([ia-local.md](ia-local.md)): `ia_local_estado`, `generar_video`,
+  `generar_imagen`, `ampliar_resolucion`, `interpolar_fotogramas`,
+  `quitar_fondo_imagen`. ComfyUI en local, Google de respaldo; todas menos el
+  estado piden permiso, porque traen un archivo al proyecto.
 - `montaje` (fase F4): `montaje_estado`, `montaje_opciones` (recetas y kits
   de marca), `montaje_lanzar` (gasto: rehace el montaje o lo hace con un
   material), `montaje_cancelar`.

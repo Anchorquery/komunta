@@ -18,6 +18,7 @@ pub mod asistente;
 pub mod asistente_carpeta;
 pub mod asistente_catalogo;
 pub mod asistente_externo;
+pub mod asistente_generativo;
 pub mod asistente_guion;
 pub mod asistente_ia;
 pub mod asistente_montaje;

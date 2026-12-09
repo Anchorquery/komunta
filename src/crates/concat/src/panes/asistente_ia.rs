@@ -23,9 +23,13 @@ const GEMINI: [&str; 2] = ["gemini-3.8-flash", "gemini-3.5-flash"];
 /// The AI for the agent's next turn, or why there is none: the model
 /// chosen under the field asked first, thinking as much as chosen there.
 pub fn proveedor(studio: &Studio) -> Result<Box<dyn Proveedor>, String> {
-    let (proveedor, clave) = cuenta(studio)?;
     let elegido = &studio.prefs.asistente;
     let esfuerzo = Esfuerzo::desde_id(&elegido.effort);
+    if let Some(local) = modelo_local() {
+        log::info!("asistente: talking to {local} on this computer");
+        return Ok(Box::new(Generico::new(None, vec![local])?.con_esfuerzo(esfuerzo)));
+    }
+    let (proveedor, clave) = cuenta(studio)?;
     let modelos = primero(modelos_de(studio, proveedor), &elegido.model);
     if proveedor == montaje::Proveedor::Google {
         let cuota = datos(studio).carpeta_cache();
@@ -38,7 +42,22 @@ pub fn proveedor(studio: &Studio) -> Result<Box<dyn Proveedor>, String> {
 /// The models the agent can ask, in the order it asks them when none is
 /// chosen; none without a key.
 pub fn modelos(studio: &Studio) -> Vec<String> {
+    if let Some(local) = modelo_local() {
+        return vec![local];
+    }
     cuenta(studio).map_or_else(|_| Vec::new(), |(proveedor, _)| modelos_de(studio, proveedor))
+}
+
+/// The model of Ollama the agent talks to, when `ia-local.json` (written
+/// by `scripts/ia-local`) says the agent runs on this computer: as genai
+/// names it, `ollama::qwen3.5:9b`. Ollama must be listening on its
+/// usual address, `127.0.0.1:11434`.
+pub fn modelo_local() -> Option<String> {
+    let datos = concat_host::dirs::AppDirs::locate().ok()?.data;
+    let config = generativo::Config::cargar(&generativo::Config::ruta(&datos))
+        .inspect_err(|error| log::warn!("asistente: {error}"))
+        .ok()?;
+    config.modelo_agente()
 }
 
 /// Komunta's Google key, for an outside agent that runs on Gemini.
