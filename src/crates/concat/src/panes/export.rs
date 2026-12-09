@@ -835,7 +835,7 @@ fn montage_of(name: &str) -> Option<&str> {
 /// What a timeline adds to the file's name in a run of several: a
 /// montage's "Montaje · Vertical" is "Vertical". The characters a file
 /// name cannot hold become a space, "9:16" as "9x16".
-fn timeline_label(name: &str) -> String {
+pub(crate) fn timeline_label(name: &str) -> String {
     let label = name.rsplit('·').next().unwrap_or(name).trim();
     let label: String = label
         .chars()
@@ -850,7 +850,7 @@ fn timeline_label(name: &str) -> String {
 }
 
 /// `name` in `dir`, or the first "name (2)", "name (3)" no file has.
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
         return first;
@@ -871,7 +871,7 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
 /// the quote and the wildcards, the angle brackets and the bar - on every
 /// platform, so a project's export is named the same wherever it is
 /// opened; a control character is refused with them.
-fn file_name(typed: &str) -> Option<String> {
+pub(crate) fn file_name(typed: &str) -> Option<String> {
     let name = typed.trim();
     if name.is_empty() || name.chars().all(|c| c == '.') {
         return None;

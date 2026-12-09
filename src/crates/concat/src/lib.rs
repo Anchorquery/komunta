@@ -32,6 +32,8 @@ mod ui {
 }
 
 mod batch_volume;
+mod buzon;
+mod doradas;
 mod chips;
 mod dock;
 mod en_vivo;
@@ -159,6 +161,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
 /// Each invocation creates its own window; this does not control another instance.
 pub fn run_with_project(project: Option<std::path::PathBuf>) -> Result<(), slint::PlatformError> {
     start(project, false)
+}
+
+/// Watches the drop box at `carpeta` with no window, montaging what the
+/// team leaves in it (see [`buzon`]); with `una_vez`, one look and out.
+pub fn buzon(carpeta: std::path::PathBuf, una_vez: bool) -> Result<(), String> {
+    buzon::run(carpeta, una_vez)
+}
+
+/// Runs the assistant's golden tasks in `carpeta` and writes their report
+/// there (see [`doradas`]). Asks the AI for real.
+pub fn doradas(carpeta: std::path::PathBuf) -> Result<(), String> {
+    doradas::run(carpeta)
+}
+
+/// Starts golden tasks in `carpeta` from the trace at `trazas`.
+pub fn doradas_desde_traza(trazas: &std::path::Path, carpeta: &std::path::Path) -> Result<(), String> {
+    doradas::desde_traza(trazas, carpeta)
 }
 
 /// Starts the way [`run`] does, as far as the window's first publish, and
@@ -786,6 +805,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     asistente.on_option_chosen(on_window!(|state, option: i32, value: i32| {
         state.handle(Msg::Asistente(AsistenteMsg::OptionChosen(option, value)));
+    }));
+    asistente.on_dictate(on_window!(|state| {
+        state.handle(Msg::Asistente(AsistenteMsg::Dictate));
     }));
 
     // ── the launch screen ──

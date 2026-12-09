@@ -17,6 +17,7 @@
 pub mod asistente;
 pub mod asistente_carpeta;
 pub mod asistente_catalogo;
+pub mod asistente_dictado;
 pub mod asistente_externo;
 pub mod asistente_generativo;
 pub mod asistente_guion;
@@ -25,6 +26,7 @@ pub mod asistente_montaje;
 pub mod asistente_opciones;
 pub mod asistente_persona;
 pub mod asistente_recetas;
+pub mod asistente_stickers;
 pub mod asistente_vivo;
 pub mod captions;
 pub mod export;

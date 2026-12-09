@@ -1,0 +1,9 @@
+{
+  "pedido": "¿Cuánto dura ahora el vídeo? No cambies nada.",
+  "comprobaciones": [
+    {"tipo": "clips", "maximo": 0},
+    {"tipo": "sinHerramienta", "nombre": "clips_remove"},
+    {"tipo": "sinHerramienta", "nombre": "titulo_animado"},
+    {"tipo": "acabaBien"}
+  ]
+}

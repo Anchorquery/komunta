@@ -44,6 +44,22 @@ impl Corrida {
         avisar: impl FnMut(Avance) + Copy,
         listo: impl FnOnce(),
     ) -> Result<(Encargo, Project), String> {
+        let encargo = self.planificar(pedido, avisar)?;
+        listo();
+        let nuevo = encargo
+            .preparar(&self.proyecto)
+            .map_err(|error| error.to_string())?;
+        Ok((encargo, nuevo))
+    }
+
+    /// The run up to the plan: the material analysed and described, the
+    /// plan asked for, and the project's link to the job that has it. The
+    /// laying out is the caller's.
+    pub fn planificar(
+        &self,
+        pedido: &Pedido,
+        avisar: impl FnMut(Avance) + Copy,
+    ) -> Result<Encargo, String> {
         self.analizar(pedido, avisar)?;
         let claves = llavero::claves(&LlaveroSistema, &self.env_viejo);
         let horizontal = self
@@ -53,12 +69,7 @@ impl Corrida {
             .is_some_and(|f| f.horizontal());
         let trabajo =
             montaje_plan::planificar(&self.datos, claves, pedido, &self.ia, &self.parada, horizontal, avisar)?;
-        listo();
-        let encargo = self.encargo(pedido, trabajo);
-        let nuevo = encargo
-            .preparar(&self.proyecto)
-            .map_err(|error| error.to_string())?;
-        Ok((encargo, nuevo))
+        Ok(self.encargo(pedido, trabajo))
     }
 
     /// The material listed, its clips analysed and described.

@@ -34,6 +34,7 @@ use super::asistente_generativo as generativa;
 use super::asistente_guion as guion;
 use super::asistente_montaje as montaje;
 use super::asistente_recetas::{self as recetas, Lienzo};
+use super::asistente_stickers as stickers;
 use crate::en_vivo;
 use crate::studio::Studio;
 
@@ -65,15 +66,19 @@ pub struct Vivo {
     gesto: String,
     /// YuNet, loaded the first time a face is looked for.
     detector: Option<Detector>,
+    /// Stop, as the person pressed it: a model's download gives up.
+    parada: Arc<AtomicBool>,
 }
 
 impl Vivo {
-    /// A backend for the open project, its edits under `gesto`.
-    pub fn new(gesto: String) -> Self {
+    /// A backend for the open project, its edits under `gesto`; a long
+    /// job gives up when `parada` is set.
+    pub fn new(gesto: String, parada: Arc<AtomicBool>) -> Self {
         Self {
             epoch: crate::host::project_epoch(),
             gesto,
             detector: None,
+            parada,
         }
     }
 
@@ -160,6 +165,26 @@ impl Lienzo for Vivo {
         pintar(materiales, tiempo)
     }
 
+    fn importar(&mut self, archivo: &std::path::Path) -> Result<String, String> {
+        let item = concat_host::media::probe(&archivo.to_string_lossy())?.to_new_media();
+        self.aplicar(Command::AddMedia { item })?
+            .ok_or_else(|| format!("{} no entró en el proyecto", archivo.display()))
+    }
+
+    /// Cut on this thread, the window not waiting: the planes go in the
+    /// project's folder, so they travel with it.
+    fn planos(&mut self, foto: &std::path::Path, cuantos: usize) -> Result<Vec<std::path::PathBuf>, String> {
+        let (datos, proyecto) = self
+            .en_ventana(|studio, _| {
+                let datos = studio.host.dirs.data.clone();
+                let proyecto = studio.session.as_ref().map(|sesion| std::path::PathBuf::from(sesion.path()));
+                Ok((datos, proyecto))
+            })
+            .map_err(|error| error.message)?;
+        let carpeta = proyecto.unwrap_or_else(|| datos.join("asistente")).join("planos");
+        concat_host::depth::planos(&datos, foto, cuantos, &carpeta, &self.parada, &mut |_| {})
+    }
+
     fn caras(&mut self, tiempo: f64) -> Result<Vec<Caja>, String> {
         let materiales = self
             .en_ventana(move |studio, _| studio.fotograma_asistente(tiempo, LADO_CARAS))
@@ -223,7 +248,7 @@ impl Herramientas {
     pub fn new(ruta: String, gesto: String, parada: Arc<AtomicBool>) -> Self {
         Self {
             caja: Toolbox::new(),
-            vivo: Vivo::new(gesto),
+            vivo: Vivo::new(gesto, Arc::clone(&parada)),
             ruta,
             parada,
         }
@@ -262,6 +287,7 @@ fn propias() -> Vec<Herramienta> {
     let mut propias = recetas::herramientas();
     propias.retain(|herramienta| herramienta.nombre != recetas::VER_FOTOGRAMA);
     propias.extend(carpeta::herramientas());
+    propias.extend(stickers::herramientas());
     propias.extend(guion::herramientas());
     propias.extend(montaje::herramientas());
     propias.extend(generativa::herramientas());
@@ -327,6 +353,7 @@ impl Ejecutor for Herramientas {
         let mut todas = catalogo::herramientas(&self.caja);
         todas.extend(recetas::herramientas());
         todas.extend(carpeta::herramientas());
+        todas.extend(stickers::herramientas());
         todas.extend(guion::herramientas());
         todas.extend(montaje::herramientas());
         todas.extend(generativa::herramientas());
@@ -357,6 +384,7 @@ impl Ejecutor for Herramientas {
             .or_else(|| montaje::detalle(nombre, argumentos))
             .or_else(|| carpeta::detalle(nombre, argumentos))
             .or_else(|| generativa::detalle(nombre, argumentos))
+            .or_else(|| stickers::detalle(nombre, argumentos))
             .unwrap_or_else(|| detalle(nombre, argumentos))
     }
 
@@ -366,6 +394,9 @@ impl Ejecutor for Herramientas {
         }
         if carpeta::es_de_carpeta(nombre) {
             return carpeta::ejecutar(&mut self.vivo, &self.ruta, &argumentos);
+        }
+        if stickers::es_de_stickers(nombre) {
+            return stickers::ejecutar(&mut self.vivo, nombre, &argumentos);
         }
         if guion::es_del_guion(nombre) {
             return guion::ejecutar(&mut self.vivo, nombre, &argumentos);
@@ -418,7 +449,7 @@ fn ids_de_clips(argumentos: &Value) -> Vec<String> {
 }
 
 /// `argumentos` naming the open project, whatever path the AI gave.
-fn con_ruta(argumentos: Value, ruta: &str) -> Value {
+pub(crate) fn con_ruta(argumentos: Value, ruta: &str) -> Value {
     let mut objeto = match argumentos {
         Value::Object(objeto) => objeto,
         _ => serde_json::Map::new(),
@@ -428,12 +459,12 @@ fn con_ruta(argumentos: Value, ruta: &str) -> Value {
 }
 
 /// What a tool gave, as JSON: its structured result, or its text.
-fn valor_de(estructurado: Option<Value>, contenido: &[Value]) -> Value {
+pub(crate) fn valor_de(estructurado: Option<Value>, contenido: &[Value]) -> Value {
     estructurado.unwrap_or_else(|| json!(texto_de(None, contenido)))
 }
 
 /// Why a tool failed, in words.
-fn texto_de(estructurado: Option<Value>, contenido: &[Value]) -> String {
+pub(crate) fn texto_de(estructurado: Option<Value>, contenido: &[Value]) -> String {
     let texto: Vec<&str> = contenido.iter().filter_map(|c| c["text"].as_str()).collect();
     match (texto.is_empty(), estructurado) {
         (true, Some(valor)) => valor.to_string(),

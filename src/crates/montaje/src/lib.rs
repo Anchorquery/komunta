@@ -13,6 +13,7 @@
 
 pub mod ajustes;
 pub mod avance;
+pub mod buzon;
 pub mod datos;
 pub mod descripcion;
 pub mod encargo;

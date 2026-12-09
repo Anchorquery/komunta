@@ -37,6 +37,9 @@ pub enum ModelId {
     /// Real-ESRGAN's compact general model: a picture four times its size
     /// with its noise and compression gone, what Enhance is made of.
     Enhance,
+    /// Depth Anything V2, the small one: how near each part of a picture
+    /// is, what a photo's parallax cuts its planes by.
+    Depth,
 }
 
 /// One model as the table describes it.
@@ -60,7 +63,7 @@ pub struct ModelSpec {
 }
 
 /// Every downloadable model.
-pub const MODELS: [ModelSpec; 5] = [
+pub const MODELS: [ModelSpec; 6] = [
     ModelSpec {
         id: ModelId::Person,
         file: "rvm-mobilenetv3.onnx",
@@ -101,6 +104,14 @@ pub const MODELS: [ModelSpec; 5] = [
         sha256: "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
         licence: "BSD-3-Clause",
     },
+    ModelSpec {
+        id: ModelId::Depth,
+        file: "depth-anything-v2-small.onnx",
+        upstream: "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx",
+        bytes: 99_060_839,
+        sha256: "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+        licence: "Apache-2.0",
+    },
 ];
 
 impl ModelId {
@@ -120,6 +131,7 @@ impl ModelId {
             ModelId::BrushEncoder => "slimsam-77-encoder",
             ModelId::BrushDecoder => "slimsam-77-decoder",
             ModelId::Enhance => "realesr-general-x4v3",
+            ModelId::Depth => "depth-anything-v2-small",
         }
     }
 }

@@ -24,6 +24,7 @@ pub mod cards;
 pub mod consolidate;
 pub mod crash;
 pub mod cutout;
+pub mod depth;
 pub mod dirs;
 pub mod enhance;
 pub mod export;
