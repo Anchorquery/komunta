@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use super::asistente_carpeta as carpeta;
 use super::asistente_catalogo::{self as catalogo, quita_muchos};
+use super::asistente_generativo as generativa;
 use super::asistente_guion as guion;
 use super::asistente_montaje as montaje;
 use super::asistente_recetas::{self as recetas, Lienzo};
@@ -84,6 +85,31 @@ impl Vivo {
     ) -> Result<T, ApiError> {
         let gesto = self.gesto.clone();
         en_vivo::en_ventana(Some(self.epoch), move |studio| trabajo(studio, &gesto))
+    }
+}
+
+impl Vivo {
+    /// The project as it is now on screen.
+    pub(super) fn proyecto_abierto(&mut self) -> Result<Project, String> {
+        self.en_ventana(|studio, _| studio.proyecto_asistente())
+            .map_err(|error| error.message)
+    }
+
+    /// The frame at timeline second `tiempo`, its longest side `lado`,
+    /// written as a picture to `ruta` (PNG or JPEG by its extension): the
+    /// start of a clip a video model makes.
+    pub(super) fn fotograma_a_archivo(&mut self, tiempo: f64, lado: u32, ruta: &std::path::Path) -> Result<(), String> {
+        let materiales = self
+            .en_ventana(move |studio, _| studio.fotograma_asistente(tiempo, lado))
+            .map_err(|error| error.message)?;
+        let (ancho, alto) = (materiales.spec.width, materiales.spec.height);
+        let pixeles = materiales.monitor.frame(materiales.clips, &materiales.ajustes, materiales.spec)?;
+        let imagen = image::RgbaImage::from_raw(ancho, alto, pixeles)
+            .ok_or_else(|| "el fotograma no tiene el tamaño que dice".to_owned())?;
+        image::DynamicImage::ImageRgba8(imagen)
+            .to_rgb8()
+            .save(ruta)
+            .map_err(|error| format!("no se pudo guardar el fotograma en {}: {error}", ruta.display()))
     }
 }
 
@@ -238,6 +264,7 @@ fn propias() -> Vec<Herramienta> {
     propias.extend(carpeta::herramientas());
     propias.extend(guion::herramientas());
     propias.extend(montaje::herramientas());
+    propias.extend(generativa::herramientas());
     propias
 }
 
@@ -302,6 +329,7 @@ impl Ejecutor for Herramientas {
         todas.extend(carpeta::herramientas());
         todas.extend(guion::herramientas());
         todas.extend(montaje::herramientas());
+        todas.extend(generativa::herramientas());
         todas
     }
 
@@ -328,6 +356,7 @@ impl Ejecutor for Herramientas {
         guion::detalle(nombre, argumentos)
             .or_else(|| montaje::detalle(nombre, argumentos))
             .or_else(|| carpeta::detalle(nombre, argumentos))
+            .or_else(|| generativa::detalle(nombre, argumentos))
             .unwrap_or_else(|| detalle(nombre, argumentos))
     }
 
@@ -343,6 +372,9 @@ impl Ejecutor for Herramientas {
         }
         if montaje::es_del_montaje(nombre) {
             return montaje::ejecutar(&mut self.vivo, nombre, &argumentos);
+        }
+        if generativa::es_generativa(nombre) {
+            return generativa::ejecutar(&mut self.vivo, &self.ruta, nombre, &argumentos, &self.parada);
         }
         if catalogo::ofrecida(nombre).is_none() {
             return Salida::mal(Tipo::Error, format!("no hay ninguna herramienta «{nombre}»"));
@@ -417,7 +449,7 @@ mod tests {
     fn an_outside_agent_gets_montage_script_and_folder_but_no_second_frame_tool() {
         let propias = propias_para_mcp();
         let nombres: Vec<&str> = propias.iter().filter_map(|h| h["name"].as_str()).collect();
-        for nombre in [montaje::LANZAR, carpeta::IMPORTAR, "guion_leer", "zoom_en"] {
+        for nombre in [montaje::LANZAR, carpeta::IMPORTAR, "guion_leer", "zoom_en", generativa::VIDEO] {
             assert!(nombres.contains(&nombre), "{nombre} is missing");
         }
         assert!(!nombres.contains(&recetas::VER_FOTOGRAMA), "preview_frame does that");

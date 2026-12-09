@@ -1315,6 +1315,7 @@ dependencies = [
  "concat-text",
  "concat-vision",
  "dirs",
+ "generativo",
  "image",
  "libc",
  "log",
@@ -2705,6 +2706,17 @@ dependencies = [
  "tracing",
  "uuid",
  "value-ext",
+]
+
+[[package]]
+name = "generativo"
+version = "0.2.14"
+dependencies = [
+ "base64 0.22.1",
+ "log",
+ "serde",
+ "serde_json",
+ "ureq 2.12.1",
 ]
 
 [[package]]

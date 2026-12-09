@@ -1,0 +1,19 @@
+[package]
+name = "generativo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Komunta: video and pictures made by AI - on this computer through ComfyUI first, and through Google's API when the local one is not there."
+
+[dependencies]
+# Inline pictures and videos in Google's answers.
+base64 = "0.22"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+# ComfyUI's HTTP API and Google's: blocking, on the agent's own thread.
+ureq = { version = "2", features = ["json"] }
+
+[lints]
+workspace = true

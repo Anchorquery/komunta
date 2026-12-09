@@ -1273,5 +1273,22 @@
   "plantilla.outline": "Borde",
   "plantilla.save": "Guardar plantilla",
   "plantilla.saved": "Plantilla «{0}» guardada",
-  "plantilla.seconds": "Segundos de una imagen"
+  "plantilla.seconds": "Segundos de una imagen",
+  "montaje.localAi": "IA local",
+  "montaje.localAiHint": "Generación de vídeo e imagen con ComfyUI, y el agente con Ollama, en este ordenador. Se instala con scripts/ia-local.",
+  "montaje.localNotInstalled": "Aún sin instalar: ejecuta scripts/ia-local/instalar.ps1 (Windows) o instalar.sh. Mientras tanto, la generación va por Google si se permite.",
+  "montaje.localStatus": "Perfil {0} · {1} de {2} flujos con sus modelos · modelo del agente: {3}",
+  "montaje.localNoModel": "ninguno",
+  "montaje.localAgent": "Agente",
+  "montaje.localAgentApi": "Piensa con la API elegida arriba",
+  "montaje.localAgentOllama": "Piensa en local con Ollama ({0})",
+  "montaje.localFallback": "Si lo local no puede",
+  "montaje.localFallbackGoogle": "Usar Google (pregunta antes, cuesta)",
+  "montaje.localFallbackNone": "Nada: solo local",
+  "montaje.localStart": "Arrancar ComfyUI",
+  "montaje.localOpen": "Abrir ComfyUI",
+  "montaje.localFlows": "Flujos propios",
+  "montaje.localStarting": "Arrancando ComfyUI; tarda un minuto.",
+  "montaje.localNoStarter": "El instalador no dejó dicho cómo arrancar ComfyUI.",
+  "speech.basqueVoice": "Voz en euskera"
 }

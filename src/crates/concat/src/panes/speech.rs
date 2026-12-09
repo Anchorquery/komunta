@@ -116,6 +116,7 @@ fn reading_pace(family: Family) -> f32 {
         Family::Kokoro => 0.35,
         Family::Pocket => 0.3,
         Family::Chatterbox => 1.6,
+        Family::Vits => 0.1,
     }
 }
 
@@ -549,7 +550,7 @@ impl SpeechPane {
             .per_unit
             .unwrap_or(reading_pace(self.family) / CHARS_PER_SECOND / self.rate());
         let mut plan = vec![(Stage::Loading, load)];
-        if self.family != Family::Kokoro {
+        if self.sample_voice().is_some() {
             plan.push((Stage::Reading, 0.3));
         }
         plan.push((Stage::Working, chars * per_char));
@@ -635,7 +636,7 @@ impl SpeechPane {
     /// speakers.
     fn sample_voice(&self) -> Option<i32> {
         match self.family {
-            Family::Kokoro => None,
+            Family::Kokoro | Family::Vits => None,
             Family::Pocket => Some(POCKET_CLONE),
             Family::Chatterbox => Some(CHATTERBOX_CLONE),
         }
@@ -697,6 +698,7 @@ impl SpeechPane {
             Family::Kokoro => DEFAULT_VOICE,
             Family::Pocket => DEFAULT_POCKET_VOICE,
             Family::Chatterbox => DEFAULT_CHATTERBOX_VOICE,
+            Family::Vits => concat_speech::tts::VITS_VOICES[0].0,
         };
         wanted
             .and_then(|id| offered.iter().position(|voice| voice.id == id))
@@ -800,6 +802,7 @@ impl SpeechPane {
                 Family::Kokoro => t("speech.builtInSpeakersFast"),
                 Family::Pocket => t("speech.anyVoiceRecording"),
                 Family::Chatterbox => t("speech.studioVoiceSlow"),
+                Family::Vits => t("speech.basqueVoice"),
             })
             .map(SharedString::from)
             .collect()
@@ -869,7 +872,8 @@ impl SpeechPane {
             saving: self.saving,
             model: self.model as i32,
             family: match self.family {
-                Family::Kokoro => 0,
+                // Like Kokoro to the sheet: its own speaker, no recording.
+                Family::Kokoro | Family::Vits => 0,
                 Family::Pocket => 1,
                 Family::Chatterbox => 2,
             },
@@ -977,10 +981,9 @@ impl SpeechPane {
             }
             VoiceChoice::Saved(id) => {
                 if self.sample_voice().is_none() {
-                    match models
-                        .iter()
-                        .position(|model| family_of(&model.id) != Family::Kokoro)
-                    {
+                    match models.iter().position(|model| {
+                        matches!(family_of(&model.id), Family::Pocket | Family::Chatterbox)
+                    }) {
                         Some(row) => pick_model(self, row),
                         None => {
                             self.message = t("speech.needsCloningModel");
@@ -1073,6 +1076,14 @@ fn voice_label(name: &str) -> (String, String) {
             t("speech.theSelectedClipsVoice"),
             t("speech.readsVoiceHeardClip"),
         );
+    }
+    if let Some(rest) = name.strip_prefix("eusk_") {
+        let mut chars = rest.chars();
+        let title = match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
+        };
+        return (title, t("speech.basqueVoice"));
     }
     if let Some(rest) = name.strip_prefix("pocket_") {
         let mut chars = rest.chars();

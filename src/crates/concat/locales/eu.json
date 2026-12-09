@@ -1273,5 +1273,22 @@
   "plantilla.outline": "Ertza",
   "plantilla.save": "Gorde txantiloia",
   "plantilla.saved": "«{0}» txantiloia gordeta",
-  "plantilla.seconds": "Irudi baten segundoak"
+  "plantilla.seconds": "Irudi baten segundoak",
+  "montaje.localAi": "IA lokala",
+  "montaje.localAiHint": "Bideo eta irudi sorkuntza ComfyUI-rekin, eta agentea Ollama-rekin, ordenagailu honetan. scripts/ia-local-ekin instalatzen da.",
+  "montaje.localNotInstalled": "Oraindik instalatu gabe: exekutatu scripts/ia-local/instalar.ps1 (Windows) edo instalar.sh. Bitartean, sorkuntza Googletik doa, baimenduta badago.",
+  "montaje.localStatus": "{0} profila · {2} fluxuetatik {1}ek dituzte ereduak · agentearen eredua: {3}",
+  "montaje.localNoModel": "bat ere ez",
+  "montaje.localAgent": "Agentea",
+  "montaje.localAgentApi": "Goian aukeratutako APIarekin pentsatzen du",
+  "montaje.localAgentOllama": "Lokalean pentsatzen du Ollama-rekin ({0})",
+  "montaje.localFallback": "Lokalak ezin badu",
+  "montaje.localFallbackGoogle": "Google erabili (lehenik galdetzen du, kostua du)",
+  "montaje.localFallbackNone": "Ezer ez: lokala bakarrik",
+  "montaje.localStart": "Abiarazi ComfyUI",
+  "montaje.localOpen": "Ireki ComfyUI",
+  "montaje.localFlows": "Taldearen fluxuak",
+  "montaje.localStarting": "ComfyUI abiarazten; minutu bat behar du.",
+  "montaje.localNoStarter": "Instalatzaileak ez du esan nola abiarazi ComfyUI.",
+  "speech.basqueVoice": "Euskarazko ahotsa"
 }

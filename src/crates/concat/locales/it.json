@@ -1273,5 +1273,22 @@
   "plantilla.outline": "Outline",
   "plantilla.save": "Save template",
   "plantilla.saved": "Template «{0}» saved",
-  "plantilla.seconds": "Seconds of a picture"
+  "plantilla.seconds": "Seconds of a picture",
+  "montaje.localAi": "Local AI",
+  "montaje.localAiHint": "Video and image generation with ComfyUI, and the agent with Ollama, on this computer. Installed with scripts/ia-local.",
+  "montaje.localNotInstalled": "Not installed yet: run scripts/ia-local/instalar.ps1 (Windows) or instalar.sh. Until then, generation goes through Google if allowed.",
+  "montaje.localStatus": "Profile {0} · {1} of {2} flows have their models · agent model: {3}",
+  "montaje.localNoModel": "none",
+  "montaje.localAgent": "Agent",
+  "montaje.localAgentApi": "Thinks with the API chosen above",
+  "montaje.localAgentOllama": "Thinks locally with Ollama ({0})",
+  "montaje.localFallback": "If local can't",
+  "montaje.localFallbackGoogle": "Use Google (asks first, it costs)",
+  "montaje.localFallbackNone": "Nothing: local only",
+  "montaje.localStart": "Start ComfyUI",
+  "montaje.localOpen": "Open ComfyUI",
+  "montaje.localFlows": "Team flows",
+  "montaje.localStarting": "Starting ComfyUI; it takes a minute.",
+  "montaje.localNoStarter": "The installer did not say how to start ComfyUI.",
+  "speech.basqueVoice": "Basque voice"
 }
