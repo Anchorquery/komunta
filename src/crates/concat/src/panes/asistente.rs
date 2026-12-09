@@ -28,6 +28,7 @@ use crate::panes::Msg;
 use crate::panes::guion::GuionMsg;
 use crate::panes::montaje::MontajeMsg;
 use crate::panes::asistente_externo::{self, Abierto};
+use crate::panes::asistente_dictado::Dictado;
 use crate::panes::asistente_ia;
 use crate::panes::asistente_opciones::{self, Opcion};
 use crate::panes::asistente_persona::{self, EnVentana, Mando};
@@ -93,6 +94,10 @@ pub enum AsistenteMsg {
     AgentChosen(i32),
     /// One of the choices under the field set: the choice, the value.
     OptionChosen(i32, i32),
+    /// The microphone button: a take begun, or ended and transcribed.
+    Dictate,
+    /// What whisper heard in the take.
+    Dictated(Result<Vec<concat_speech::transcribe::Segment>, String>),
 }
 
 /// A turn over, back from its thread.
@@ -175,6 +180,8 @@ pub struct AsistentePane {
     /// Bumped whenever the lines must be drawn again.
     revision: u64,
     publicado: Cell<u64>,
+    /// The microphone button's take.
+    dictado: Dictado,
 }
 
 impl Default for AsistentePane {
@@ -196,6 +203,7 @@ impl Default for AsistentePane {
             opciones: Vec::new(),
             revision: 1,
             publicado: Cell::new(0),
+            dictado: Dictado::default(),
         }
     }
 }
@@ -276,6 +284,8 @@ impl AsistentePane {
             }
             AsistenteMsg::AgentChosen(indice) => self.cambiar_de_agente(indice, studio),
             AsistenteMsg::OptionChosen(opcion, valor) => self.elegir(opcion, valor, studio),
+            AsistenteMsg::Dictate => self.dictado.alternar(studio),
+            AsistenteMsg::Dictated(resultado) => self.dictado.transcrito(resultado, studio),
         }
     }
 
@@ -556,6 +566,10 @@ impl AsistentePane {
             panel.set_ask_detail(pregunta.detalle.as_str().into());
         }
         panel.set_plan(model(self.plan.iter().map(tarea).collect()));
+        panel.set_dictation(self.dictado.fase().numero());
+        let (dictado, serie) = self.dictado.ultimo();
+        panel.set_dictated(dictado.into());
+        panel.set_dictated_serial(serie);
         if self.publicado.get() == self.revision {
             return;
         }
@@ -611,7 +625,7 @@ pub(crate) fn a_la_ventana(epoch: u64, msg: AsistenteMsg) {
 }
 
 /// The standing instruction, with the timeline as the turn finds it.
-fn sistema(linea_de_tiempo: Option<Value>) -> String {
+pub(crate) fn sistema(linea_de_tiempo: Option<Value>) -> String {
     match linea_de_tiempo {
         Some(linea) => format!("{SISTEMA}
 
@@ -714,6 +728,9 @@ fn etiqueta(herramienta: &str) -> String {
         "media_probe" => "mediaProbe",
         "media_import" => "mediaImport",
         "carpeta_importar" => "carpetaImportar",
+        "sticker_lista" => "stickerLista",
+        "sticker_poner" => "stickerPoner",
+        "sticker_generar" => "stickerGenerar",
         "project_set_video" => "projectSetVideo",
         "edit_apply" => "editApply",
         // The MCP server's way of looking at a frame, for outside agents.
@@ -740,6 +757,8 @@ fn etiqueta(herramienta: &str) -> String {
         "montaje_opciones" => "montajeOpciones",
         "montaje_lanzar" => "montajeLanzar",
         "montaje_cancelar" => "montajeCancelar",
+        // Codex's own reviewer of what it asks to run, under its English name.
+        "Guardian Review" | "guardian_review" | "guardian review" => "revisionCodex",
         otra => return otra.to_owned(),
     };
     t(&format!("asistente.tool.{clave}"))
@@ -937,6 +956,7 @@ mod tests {
         assert_eq!(etiqueta("mcp.komunta.timeline_read"), propia);
         assert_eq!(etiqueta(r"timeline_read(path: E:\boda)"), propia);
         assert_eq!(etiqueta("mcp.komunta.preview_frame"), etiqueta("ver_fotograma"));
+        assert_ne!(etiqueta("Guardian Review"), "Guardian Review");
     }
 
     #[test]

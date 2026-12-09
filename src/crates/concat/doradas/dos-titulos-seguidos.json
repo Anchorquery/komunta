@@ -1,0 +1,10 @@
+{
+  "pedido": "Pon dos títulos seguidos: «Primero» del segundo 0 al 2 y «Segundo» del 2 al 4.",
+  "comprobaciones": [
+    {"tipo": "clips", "clase": "text", "minimo": 2, "maximo": 2},
+    {"tipo": "titulo", "contiene": "primero"},
+    {"tipo": "titulo", "contiene": "segundo"},
+    {"tipo": "duracion", "minimo": 3.9, "maximo": 4.1},
+    {"tipo": "acabaBien"}
+  ]
+}

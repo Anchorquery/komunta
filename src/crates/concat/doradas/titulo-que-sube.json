@@ -1,0 +1,9 @@
+{
+  "pedido": "Pon un título que diga «Bienvenidos» del segundo 0 al 3, que entre subiendo.",
+  "comprobaciones": [
+    {"tipo": "clips", "clase": "text", "minimo": 1, "maximo": 1},
+    {"tipo": "titulo", "contiene": "bienvenidos"},
+    {"tipo": "llaves", "propiedad": "offsetY"},
+    {"tipo": "acabaBien"}
+  ]
+}

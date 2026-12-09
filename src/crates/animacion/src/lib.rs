@@ -14,11 +14,13 @@
 //! - [`copia`]: a copy of a clip, as Duplicate and Paste make one.
 //! - [`movimiento`]: free keys an AI writes, the named moves (a pop, a
 //!   shake, a pulse, a slide, a spin, a drift) and a photo's parallax.
+//! - [`sticker`]: a picture set over the video at a spot, for a moment.
 
 pub mod copia;
 pub mod llaves;
 pub mod movimiento;
 pub mod seguir;
+pub mod sticker;
 pub mod tiempo;
 pub mod titulo;
 pub mod zoom;

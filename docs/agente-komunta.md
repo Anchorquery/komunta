@@ -168,9 +168,27 @@ imagen dentro de `functionResponse`, lista de herramientas estable con
 `VALIDATED`, sin temperatura. Cada turno deja una línea en
 `<datos>/asistente/trazas.jsonl` (`asistente::traza`): el pedido, los pasos
 con llamadas y resultados recortados, sin imágenes, cómo acabó y cuánto
-tardó. Queda pendiente: resumen de la sesión al pasar un umbral de tokens
-y tareas doradas del asistente (evals sobre el estado de la línea de
-tiempo), que se pueden sacar de las trazas.
+tardó.
+
+Una sesión larga se resume sola (`asistente::resumen`): al empezar un
+turno, si la conversación pasa de unos 48 000 tokens (estimados: cuatro
+letras por token, una imagen como unos 260), la IA resume en español todo
+lo anterior a los dos últimos pedidos de la persona y el resumen entra como
+nota al principio del primero que se queda. Si el resumen falla, el turno
+sigue con la conversación entera.
+
+**Tareas doradas** (`crates/concat/src/doradas`, tareas en
+`crates/concat/doradas/*.json`): cada una es un pedido, un proyecto de
+partida y lo que tiene que quedar en la línea de tiempo (clips de un tipo,
+un título que diga algo, llaves de una propiedad, la duración, una
+herramienta usada o no usada, que el turno acabe bien). `concat --doradas
+<carpeta>` corre cada una con la misma IA, el mismo prompt y las mismas
+herramientas que la ventana, sin ventana, sobre una copia del proyecto y
+aprobándolo todo, y escribe `doradas-informe.md`. Gasta API: es para antes
+de publicar o después de tocar el prompt o las herramientas. Sin ventana no
+hay guion, montaje, carpeta, stickers ni caras. `concat
+--doradas-desde-traza <trazas.jsonl> <carpeta>` saca el esqueleto de una
+tarea por cada turno bueno de las trazas.
 
 ## El panel
 
@@ -230,8 +248,8 @@ hace al acabar el turno; la conversación sigue tras volver a abrirlo.
 último montaje, cambia lo que se le pide, comprueba material y modelos, y
 el montaje arranca al acabar el turno.
 
-`foto_parallax` y los stickers son de la fase 2 y aún no están;
-`seguir_cara` ya sí (YuNet sobre el fotograma compuesto, cada 0,2 s). Abrir, guardar o crear proyectos, las plantillas (hacen proyectos
+`foto_parallax` (la receta `parallax_foto`) y los stickers ya están;
+`seguir_cara` también (YuNet sobre el fotograma compuesto, cada 0,2 s). Abrir, guardar o crear proyectos, las plantillas (hacen proyectos
 nuevos) y exportar no se dan al agente: son de la persona.
 
 ## Recetas de animación (`crates/animacion`)
@@ -247,9 +265,14 @@ editor, usadas por el agente y por el plan del montaje:
   (revelado por palabra con el efecto `revelar-palabras`), `maquina`.
 - **`seguir_cara`**: llaves de posición del título siguiendo la cara
   detectada (YuNet) a 5 por segundo, suavizadas.
-- **`foto_parallax`**: la profundidad de una foto (Depth Anything V2
-  Small, ONNX) parte la imagen en planos con alfa; cada plano se anima
-  con llaves de escala y posición distintas.
+- **`foto_parallax`** (`parallax_foto`): en modo `recorte` (vale también
+  con vídeo) copia el clip encima con el sujeto recortado y mueve fondo y
+  sujeto distinto. En modo `profundidad` (solo fotos) Depth Anything V2
+  Small (ONNX, 99 MB, se descarga la primera vez y sale en Ajustes como
+  «Profundidad de foto») estima lo cerca que está cada parte; la foto se
+  parte en 2–4 planos por cuantiles de profundidad, con borde suave, que se
+  guardan como PNG en `<proyecto>/planos` y van en pistas encima de la foto;
+  `movimiento::parallax_planos` mueve más los planos más cercanos.
 - **Stickers**: biblioteca local (`<datos>/stickers`), con entrada «pop».
   `sticker_generar` crea uno nuevo con Nano Banana sobre verde y lo recorta.
 

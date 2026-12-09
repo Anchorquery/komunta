@@ -3,7 +3,7 @@
 
 //! The picture models as Settings lists them: each a thing the user can
 //! have on disk or not - cutting out a person, cutting out an object, the
-//! selection brush, the enhancer - made of one model file or, for the
+//! selection brush, the enhancer, the depth of a photo - made of one model file or, for the
 //! brush, two. They are fetched on first use anyway; this is what lets
 //! them be seen, fetched ahead of a trip without network, and taken off
 //! the disk again.
@@ -25,7 +25,7 @@ pub struct Pack {
 }
 
 /// Every picture model, in the order the list shows them.
-pub const PACKS: [Pack; 4] = [
+pub const PACKS: [Pack; 5] = [
     Pack {
         id: "vision:person",
         parts: &[ModelId::Person],
@@ -41,6 +41,10 @@ pub const PACKS: [Pack; 4] = [
     Pack {
         id: "vision:enhance",
         parts: &[ModelId::Enhance],
+    },
+    Pack {
+        id: "vision:depth",
+        parts: &[ModelId::Depth],
     },
 ];
 

@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --mcp [auto|window|headless] | --version | --smoke | --whisper-cpu]";
+const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --mcp [auto|window|headless] | --buzon <CARPETA> [--una-vez] | --doradas <CARPETA> | --doradas-desde-traza <TRAZAS> <CARPETA> | --version | --smoke | --whisper-cpu]";
 
 /// What one run of the binary was asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,6 +19,23 @@ pub enum Launch {
     /// server, on its own, or whichever is there; `CONCAT_MCP_MODE`
     /// otherwise, and `auto` without that.
     Mcp(Option<concat_mcp::Mode>),
+    /// Watch a drop box folder and montage what the team leaves in it,
+    /// with no window; with `una_vez`, one look and out.
+    Buzon {
+        /// The folder with `ENTRADA` and `REVISAR`.
+        carpeta: PathBuf,
+        /// One look, not a watch.
+        una_vez: bool,
+    },
+    /// Run the assistant's golden tasks in a folder, with no window.
+    Doradas(PathBuf),
+    /// Start golden tasks in a folder from a trace of real turns.
+    DoradasDesdeTraza {
+        /// The trace, `trazas.jsonl`.
+        trazas: PathBuf,
+        /// Where the tasks go.
+        carpeta: PathBuf,
+    },
     /// Print the version and exit, before logging, the GPU or a window: a
     /// run that gets this far has proved the executable and every library
     /// it links were found and loaded, which on Windows fails before `main`.
@@ -58,6 +75,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String>
                     .ok_or_else(|| format!("--mcp takes auto, window or headless\n{USAGE}"))?,
             )),
         }
+    } else if option == "--buzon" {
+        let carpeta = ruta(&mut args, "--buzon")?;
+        let una_vez = match args.next() {
+            None => false,
+            Some(word) if word == "--una-vez" => true,
+            Some(_) => return Err(USAGE.into()),
+        };
+        Launch::Buzon { carpeta, una_vez }
+    } else if option == "--doradas" {
+        Launch::Doradas(ruta(&mut args, "--doradas")?)
+    } else if option == "--doradas-desde-traza" {
+        Launch::DoradasDesdeTraza {
+            trazas: ruta(&mut args, "--doradas-desde-traza")?,
+            carpeta: ruta(&mut args, "--doradas-desde-traza")?,
+        }
     } else if option == "--project" {
         let path = args
             .next()
@@ -71,6 +103,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String>
         return Err(USAGE.into());
     }
     Ok(launch)
+}
+
+/// The path that follows `opcion`: there, not empty, not another option.
+fn ruta(args: &mut impl Iterator<Item = OsString>, opcion: &str) -> Result<PathBuf, String> {
+    args.next()
+        .filter(|path| !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{opcion} requires a path
+{USAGE}"))
 }
 
 #[cfg(test)]
@@ -130,6 +171,55 @@ mod tests {
             vec!["--mcp", "sometimes"],
             vec!["--mcp", "headless", "extra"],
             vec!["--mcp", "--project"],
+        ] {
+            assert!(parse_strs(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_golden_tasks_take_a_folder_and_a_trace_starts_them() {
+        assert_eq!(
+            parse_strs(&["--doradas", "E:/doradas"]).unwrap(),
+            Launch::Doradas(PathBuf::from("E:/doradas"))
+        );
+        assert_eq!(
+            parse_strs(&["--doradas-desde-traza", "E:/trazas.jsonl", "E:/doradas"]).unwrap(),
+            Launch::DoradasDesdeTraza {
+                trazas: PathBuf::from("E:/trazas.jsonl"),
+                carpeta: PathBuf::from("E:/doradas"),
+            }
+        );
+        for args in [
+            vec!["--doradas"],
+            vec!["--doradas", "E:/doradas", "mas"],
+            vec!["--doradas-desde-traza", "E:/trazas.jsonl"],
+        ] {
+            assert!(parse_strs(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_drop_box_takes_a_folder_and_maybe_one_look() {
+        assert_eq!(
+            parse_strs(&["--buzon", "E:/buzon"]).unwrap(),
+            Launch::Buzon {
+                carpeta: PathBuf::from("E:/buzon"),
+                una_vez: false
+            }
+        );
+        assert_eq!(
+            parse_strs(&["--buzon", "E:/buzon", "--una-vez"]).unwrap(),
+            Launch::Buzon {
+                carpeta: PathBuf::from("E:/buzon"),
+                una_vez: true
+            }
+        );
+        for args in [
+            vec!["--buzon"],
+            vec!["--buzon", ""],
+            vec!["--buzon", "--una-vez"],
+            vec!["--buzon", "E:/buzon", "--otra"],
+            vec!["--buzon", "E:/buzon", "--una-vez", "mas"],
         ] {
             assert!(parse_strs(&args).is_err(), "{args:?}");
         }

@@ -53,6 +53,24 @@ fn main() -> Result<(), slint::PlatformError> {
             slint::PlatformError::Other(error)
         });
     }
+    // The drop box: no window, no GPU until an export asks for one. Its
+    // log is the app's file, like a window's, for a run left going for days.
+    if let Ok(Launch::Buzon { carpeta, una_vez }) = &launch {
+        concat::open_logging(None);
+        return concat::buzon(carpeta.clone(), *una_vez).map_err(|error| {
+            log::error!("buzon: {error}");
+            slint::PlatformError::Other(error)
+        });
+    }
+    // The golden tasks: no window, their report on standard output.
+    if let Ok(Launch::Doradas(carpeta)) = &launch {
+        let _ = concat_host::logs::open_console(None);
+        return concat::doradas(carpeta.clone()).map_err(slint::PlatformError::Other);
+    }
+    if let Ok(Launch::DoradasDesdeTraza { trazas, carpeta }) = &launch {
+        let _ = concat_host::logs::open_console(None);
+        return concat::doradas_desde_traza(trazas, carpeta).map_err(slint::PlatformError::Other);
+    }
     // A desktop's console is its standard error, which a packaged build
     // has wired to nowhere; hence the file underneath it.
     concat::open_logging(None);
@@ -73,6 +91,11 @@ fn main() -> Result<(), slint::PlatformError> {
             log::error!("smoke: could not start: {error}");
         }),
         // Answered above, before the log was opened.
-        Launch::Version | Launch::WhisperCpu | Launch::Mcp(_) => Ok(()),
+        Launch::Version
+        | Launch::WhisperCpu
+        | Launch::Mcp(_)
+        | Launch::Buzon { .. }
+        | Launch::Doradas(_)
+        | Launch::DoradasDesdeTraza { .. } => Ok(()),
     }
 }

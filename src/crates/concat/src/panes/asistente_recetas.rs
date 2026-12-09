@@ -30,6 +30,11 @@ pub trait Lienzo {
     fn fotograma(&mut self, tiempo: f64) -> Result<Imagen, String>;
     /// The faces in the frame at timeline second `tiempo`.
     fn caras(&mut self, tiempo: f64) -> Result<Vec<Caja>, String>;
+    /// Brings the file at `archivo` into the bin; its media id.
+    fn importar(&mut self, archivo: &std::path::Path) -> Result<String, String>;
+    /// The photo at `foto` cut by depth into `cuantos` planes, as files,
+    /// back first: the photo whole, then each nearer plane.
+    fn planos(&mut self, foto: &std::path::Path, cuantos: usize) -> Result<Vec<std::path::PathBuf>, String>;
 }
 
 /// Looks at a frame.
@@ -210,9 +215,11 @@ pub fn herramientas() -> Vec<Herramienta> {
         ),
         Herramienta::nueva(
             PARALLAX_FOTO,
-            "Da profundidad a una foto o a un plano quieto (efecto 2.5D): copia el clip encima, recorta en la \
-             copia a la persona o al objeto principal, y anima el fondo y el sujeto con movimientos distintos. \
-             El recorte se calcula en segundo plano; hasta entonces se ve la foto entera moviéndose.",
+            "Da profundidad a una foto o a un plano quieto (efecto 2.5D). Modo «recorte» (por defecto, también \
+             vale con vídeo): copia el clip encima, recorta en la copia a la persona o al objeto principal y anima \
+             fondo y sujeto con movimientos distintos; el recorte se calcula en segundo plano. Modo «profundidad» \
+             (solo fotos): calcula lo cerca que está cada parte de la foto, la corta en planos y mueve más los más \
+             cercanos; más 3D, la primera vez descarga un modelo de 100 MB.",
             json!({
                 "type": "object",
                 "properties": {
@@ -220,7 +227,9 @@ pub fn herramientas() -> Vec<Herramienta> {
                     "desde": {"type": "number", "description": "por defecto, el principio del clip"},
                     "hasta": {"type": "number", "description": "por defecto, su final"},
                     "intensidad": {"type": "number", "minimum": 0.2, "maximum": 3, "description": "1 por defecto"},
-                    "sujeto": {"type": "string", "enum": ["auto", "persona", "objeto"], "description": "auto por defecto"}
+                    "sujeto": {"type": "string", "enum": ["auto", "persona", "objeto"], "description": "modo recorte; auto por defecto"},
+                    "modo": {"type": "string", "enum": ["recorte", "profundidad"], "description": "recorte por defecto"},
+                    "planos": {"type": "integer", "minimum": 2, "maximum": 4, "description": "modo profundidad; 3 por defecto, el fondo incluido"}
                 },
                 "required": ["clipId"]
             }),
@@ -401,9 +410,18 @@ fn efecto(lienzo: &mut dyn Lienzo, argumentos: &Value) -> Result<Value, String> 
     Ok(json!({"clipId": clip.id, "efecto": nombre, "desde": desde, "hasta": hasta}))
 }
 
-/// A photo given depth: the clip as the background, a copy above it with
-/// the subject cut out, and the two keyed to move apart.
+/// A photo given depth, by a cutout or by planes of depth as `modo` says.
 fn parallax_foto(lienzo: &mut dyn Lienzo, argumentos: &Value) -> Result<Value, String> {
+    match argumentos["modo"].as_str() {
+        None | Some("recorte") => parallax_recorte(lienzo, argumentos),
+        Some("profundidad") => parallax_profundidad(lienzo, argumentos),
+        Some(otro) => Err(format!("«{otro}» no es un modo: recorte, profundidad")),
+    }
+}
+
+/// The clip as the background, a copy above it with the subject cut out,
+/// and the two keyed to move apart.
+fn parallax_recorte(lienzo: &mut dyn Lienzo, argumentos: &Value) -> Result<Value, String> {
     let clip = clip_de(lienzo, argumentos)?;
     let sujeto = match argumentos["sujeto"].as_str() {
         None | Some("auto") => Subject::Auto,
@@ -420,6 +438,44 @@ fn parallax_foto(lienzo: &mut dyn Lienzo, argumentos: &Value) -> Result<Value, S
     let comandos = movimiento::parallax(&fondo, &recortada, desde, hasta, intensidad)?;
     lienzo.aplicar(Command::Batch { commands: comandos })?;
     Ok(json!({"fondoId": clip.id, "sujetoId": copia, "pista": pista, "desde": desde, "hasta": hasta}))
+}
+
+/// The photo as the back plane, and its nearer planes - cut by depth - on
+/// lanes above it, each keyed to move more than the one behind.
+fn parallax_profundidad(lienzo: &mut dyn Lienzo, argumentos: &Value) -> Result<Value, String> {
+    let clip = clip_de(lienzo, argumentos)?;
+    if clip.kind != ClipKind::Image {
+        return Err(format!(
+            "{} no es una foto: la profundidad solo se calcula en fotos; para un vídeo, modo «recorte»",
+            clip.id
+        ));
+    }
+    let cuantos = argumentos["planos"].as_u64().unwrap_or(3) as usize;
+    let (desde, hasta) = tramo_o_clip(&clip, argumentos);
+    let intensidad = argumentos["intensidad"].as_f64().unwrap_or(1.0);
+    let (desde, hasta) = tiempo::tramo(&clip, desde, hasta)?;
+    let foto = lienzo
+        .proyecto()?
+        .media_by_id(&clip.media_id)
+        .map(|medio| medio.path.clone())
+        .ok_or_else(|| format!("la foto de {} no está en el proyecto", clip.id))?;
+    let archivos = lienzo.planos(std::path::Path::new(&foto), cuantos)?;
+    let mut planos = Vec::new();
+    for archivo in archivos.iter().skip(1) {
+        let medio = lienzo.importar(archivo)?;
+        let (plano, _, comandos) = copia_encima(lienzo, &clip, &medio, desde, hasta)?;
+        lienzo.aplicar(Command::Batch { commands: comandos })?;
+        planos.push(plano);
+    }
+    let proyecto = lienzo.proyecto()?;
+    let capas = std::iter::once(&clip.id)
+        .chain(&planos)
+        .map(|id| buscar(&proyecto, id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&Clip> = capas.iter().collect();
+    let comandos = movimiento::parallax_planos(&refs, desde, hasta, intensidad)?;
+    lienzo.aplicar(Command::Batch { commands: comandos })?;
+    Ok(json!({"fondoId": clip.id, "planos": planos, "desde": desde, "hasta": hasta}))
 }
 
 /// The stretch `argumentos` say, or the whole of `clip`.
@@ -442,19 +498,7 @@ fn copia_recortada(
     if clip.kind != ClipKind::Video && clip.kind != ClipKind::Image {
         return Err(format!("{} no es un vídeo ni una foto: no hay nada que recortar", clip.id));
     }
-    let pista = lienzo
-        .aplicar(Command::AddTrack { bottom: false })?
-        .ok_or("no se pudo añadir una pista")?;
-    let colocada = lienzo
-        .aplicar(Command::AddClip {
-            media_id: clip.media_id.clone(),
-            track_id: pista.clone(),
-            start: 0.0,
-            ripple: false,
-        })?
-        .ok_or("no se pudo copiar el clip")?;
-    let puesta = buscar(&lienzo.proyecto()?, &colocada)?;
-    let mut comandos = copia::comandos(&copia::tramo(clip, desde, hasta), &puesta, &pista, desde);
+    let (colocada, pista, mut comandos) = copia_encima(lienzo, clip, &clip.media_id, desde, hasta)?;
     comandos.push(Command::SetClipCutout {
         clip_id: colocada.clone(),
         cutout: Some(Cutout {
@@ -472,6 +516,32 @@ fn copia_recortada(
     });
     lienzo.aplicar(Command::Batch { commands: comandos })?;
     Ok((colocada, pista))
+}
+
+/// `medio` put on a new lane above everything, over `desde..hasta`, and
+/// the commands that make it `clip`'s copy there - trims, speed, place and
+/// transform - not yet applied; its id, its lane and those commands.
+fn copia_encima(
+    lienzo: &mut dyn Lienzo,
+    clip: &Clip,
+    medio: &str,
+    desde: f64,
+    hasta: f64,
+) -> Result<(String, String, Vec<Command>), String> {
+    let pista = lienzo
+        .aplicar(Command::AddTrack { bottom: false })?
+        .ok_or("no se pudo añadir una pista")?;
+    let colocada = lienzo
+        .aplicar(Command::AddClip {
+            media_id: medio.to_owned(),
+            track_id: pista.clone(),
+            start: 0.0,
+            ripple: false,
+        })?
+        .ok_or("no se pudo copiar el clip")?;
+    let puesta = buscar(&lienzo.proyecto()?, &colocada)?;
+    let comandos = copia::comandos(&copia::tramo(clip, desde, hasta), &puesta, &pista, desde);
+    Ok((colocada, pista, comandos))
 }
 
 /// The title over the clip, then a copy of the person, cut out, over the
@@ -574,6 +644,35 @@ mod tests {
                 ancho: 0.2,
                 alto: 0.25,
             }])
+        }
+
+        /// Any file is a 512-pixel square picture.
+        fn importar(&mut self, archivo: &std::path::Path) -> Result<String, String> {
+            let nombre = archivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.aplicar(Command::AddMedia {
+                item: NewMedia {
+                    path: archivo.to_string_lossy().into_owned(),
+                    name: nombre,
+                    duration: None,
+                    kind: MediaKind::Image,
+                    width: Some(512),
+                    height: Some(512),
+                    frame_rate: None,
+                    frame_rate_fraction: None,
+                    video_codec: None,
+                    audio_codec: None,
+                    has_audio: false,
+                    audio_tracks: Vec::new(),
+                    origin: None,
+                    color_space: Default::default(),
+                },
+            })?
+            .ok_or_else(|| "no media id".to_owned())
+        }
+
+        /// Planes named after the photo; no file is read.
+        fn planos(&mut self, foto: &std::path::Path, cuantos: usize) -> Result<Vec<std::path::PathBuf>, String> {
+            Ok((1..=cuantos).map(|n| foto.with_extension(format!("plano-{n}.png"))).collect())
         }
     }
 
@@ -746,6 +845,42 @@ mod tests {
         assert!(fila(&fondo.track_id) < fila(&sujeto.track_id));
         assert_eq!(sujeto.cutout.as_ref().unwrap().subject, Subject::Object);
         assert!(!fondo.keys.is_empty() && !sujeto.keys.is_empty());
+    }
+
+    #[test]
+    fn a_photo_by_depth_is_its_planes_stacked_and_moving_apart() {
+        let (mut mesa, video) = mesa();
+        let medio = mesa.importar(std::path::Path::new("/fotos/playa.jpg")).unwrap();
+        let pista = mesa.0.project().active().tracks[0].id.clone();
+        let foto = mesa
+            .aplicar(Command::AddClip {
+                media_id: medio,
+                track_id: pista,
+                start: 20.0,
+                ripple: false,
+            })
+            .unwrap()
+            .unwrap();
+        let salida = ejecutar(&mut mesa, PARALLAX_FOTO, &json!({"clipId": foto, "modo": "profundidad"}));
+        assert!(salida.ok(), "{:?}", salida.valor);
+        let planos: Vec<String> = serde_json::from_value(salida.valor["planos"].clone()).unwrap();
+        assert_eq!(planos.len(), 2, "three planes, the photo itself the back one");
+        let linea = mesa.0.project().active().clone();
+        let fondo = linea.clip(&foto).unwrap();
+        let fila = |id: &str| {
+            let pista = &linea.clip(id).unwrap().track_id;
+            linea.tracks.iter().position(|t| &t.id == pista).unwrap()
+        };
+        let filas: Vec<usize> = std::iter::once(foto.as_str()).chain(planos.iter().map(String::as_str)).map(fila).collect();
+        assert!(filas.windows(2).all(|par| par[0] < par[1]), "{filas:?}");
+        for id in &planos {
+            let plano = linea.clip(id).unwrap();
+            assert!((plano.start - fondo.start).abs() < 1e-9 && (plano.duration - fondo.duration).abs() < 1e-9);
+            assert!(!plano.keys.is_empty());
+        }
+
+        let mal = ejecutar(&mut mesa, PARALLAX_FOTO, &json!({"clipId": video, "modo": "profundidad"}));
+        assert!(mal.valor.as_str().unwrap().contains("recorte"));
     }
 
     #[test]
