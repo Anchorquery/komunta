@@ -130,6 +130,29 @@ export struct MontajeSettingsData {
     /// When local cannot: 0 Google, 1 nothing.
     local-fallback: int,
     local-fallbacks: [string],
+    /// Installing from here: the scripts are beside the program.
+    local-can-install: bool,
+    /// The graphics card and the profile it suits.
+    local-card: string,
+    local-profile: int,
+    local-profiles: [string],
+    /// What is left to download, and what the disk has free.
+    local-space: string,
+    local-space-low: bool,
+    local-install-label: string,
+    local-voice-installed: bool,
+    local-uninstall-label: string,
+    local-removable: bool,
+    /// The installer running, or the uninstall.
+    local-running: bool,
+    local-cancellable: bool,
+    local-step: string,
+    local-line: string,
+    local-has-progress: bool,
+    local-progress: float,
+    /// How the last run ended.
+    local-result: string,
+    local-failed: bool,
 }
 
 export struct SettingsData {
@@ -2118,6 +2141,102 @@ export component SettingsDialog inherits Modal {
                     Text {
                         text: root.montaje.local-status;
                         color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.montaje.local-card;
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+
+                    if root.montaje.local-can-install: HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            min-width: 80px;
+                            text: I18n.t("montaje.localProfile");
+                            color: Theme.fg-muted;
+                            vertical-alignment: center;
+                        }
+
+                        Select {
+                            options: root.montaje.local-profiles;
+                            current: root.montaje.local-profile;
+                            changed(index) => { root.montaje-choice("local-profile", index); }
+                        }
+                    }
+
+                    if root.montaje.local-can-install: Text {
+                        text: root.montaje.local-space;
+                        color: root.montaje.local-space-low ? Theme.danger : Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+
+                    if root.montaje.local-can-install: HorizontalLayout {
+                        spacing: 8px;
+
+                        Button {
+                            label: root.montaje.local-install-label;
+                            enabled: !root.montaje.local-running;
+                            clicked => { root.montaje-action("local-install"); }
+                        }
+
+                        if !root.montaje.local-voice-installed: Button {
+                            label: I18n.t("montaje.localVoice");
+                            enabled: !root.montaje.local-running;
+                            clicked => { root.montaje-action("local-voice"); }
+                        }
+
+                        if root.montaje.local-removable: Button {
+                            label: root.montaje.local-uninstall-label;
+                            enabled: !root.montaje.local-running;
+                            clicked => { root.montaje-action("local-uninstall"); }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    if root.montaje.local-running: VerticalLayout {
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.montaje.local-step;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            if root.montaje.local-cancellable: Button {
+                                horizontal-stretch: 0;
+                                label: I18n.t("montaje.localCancel");
+                                clicked => { root.montaje-action("local-cancel"); }
+                            }
+                        }
+
+                        if root.montaje.local-has-progress: Progress {
+                            value: root.montaje.local-progress;
+                            live: true;
+                        }
+
+                        Text {
+                            text: root.montaje.local-line;
+                            color: Theme.fg-muted;
+                            font-family: Theme.font-technical;
+                            font-size: Theme.fs-sm;
+                            overflow: elide;
+                        }
+                    }
+
+                    if !root.montaje.local-running && root.montaje.local-result != "": Text {
+                        text: root.montaje.local-result;
+                        color: root.montaje.local-failed ? Theme.danger : Theme.fg-muted;
                         font-size: Theme.fs-sm;
                         wrap: word-wrap;
                     }

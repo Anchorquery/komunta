@@ -1005,6 +1005,9 @@ jobs:
             }
           }
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md $dir
+          # Komunta: the local AI installer (scripts/ia-local) beside the
+          # program, for Settings › Montaje e IA › IA local to run.
+          Copy-Item -Recurse scripts\ia-local "$dir\ia-local"
           # The Visual C++ runtime DLLs anything in the folder imports, from
           # the newest redistributable folder Visual Studio carries.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

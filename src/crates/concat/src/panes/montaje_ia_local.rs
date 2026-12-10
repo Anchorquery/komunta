@@ -54,6 +54,7 @@ pub fn publicar(studio: &Studio, datos: &mut MontajeSettingsData) {
         tf("montaje.localAgentOllama", &[&ollama]),
     ]);
     datos.local_fallback = i32::from(!config.respaldo.activo());
+    super::montaje_ia_instalar::publicar(studio, &config, instalado, datos);
     datos.local_fallbacks = strings([
         t("montaje.localFallbackGoogle"),
         t("montaje.localFallbackNone"),
@@ -85,6 +86,10 @@ fn estado(config: &Config, ruta: &Path) -> String {
 /// Una elección: `local-agent` o `local-fallback`. Se guarda en
 /// `ia-local.json`; el agente la lee al empezar cada conversación.
 pub fn elegido(campo: &str, indice: i32, studio: &mut Studio) {
+    if campo == "local-profile" {
+        super::montaje_ia_instalar::elegido(indice);
+        return;
+    }
     let ruta = ruta(studio);
     let (mut config, error) = config(studio);
     if let Some(error) = error {
@@ -107,6 +112,9 @@ pub fn elegido(campo: &str, indice: i32, studio: &mut Studio) {
 /// de esta sección.
 pub fn accion(nombre: &str, studio: &mut Studio) -> bool {
     let (config, _) = config(studio);
+    if super::montaje_ia_instalar::accion(nombre, studio, &config) {
+        return true;
+    }
     let resultado = match nombre {
         "local-start" => match config.comfy.arrancar.as_deref() {
             Some(programa) => generativo::arrancar(programa)

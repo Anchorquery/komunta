@@ -21,6 +21,7 @@ pub mod comfy;
 pub mod config;
 pub mod flujo;
 mod generador;
+pub mod instalador;
 pub mod respaldo;
 
 pub use config::Config;
