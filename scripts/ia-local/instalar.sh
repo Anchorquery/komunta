@@ -10,9 +10,11 @@
 #   scripts/ia-local/instalar.sh [--perfil auto|cpu|8gb|12gb|16gb|24gb]
 #        [--carpeta ~/KomuntaIA] [--ltx --hf-token hf_xxx] [--amd]
 #        [--sin-ollama] [--sin-modelos] [--agente-en-api] [--voces-euskera]
-#        [--simular]
+#        [--solo-voz] [--simular]
 #
-# --voces-euskera añade la voz en euskera «Maider» al lector de Komunta.
+# --voces-euskera añade la voz en euskera «Maider» al lector de Komunta;
+# --solo-voz instala solo eso. Komunta lo lanza desde Ajustes › Montaje e IA
+# › IA local y lee sus pasos (las líneas «==> ...»).
 #
 # --simular dice lo que haría (perfil, modelos, tamaño) y escribe solo
 # ia-local.json, en la carpeta de KOMUNTA_DATOS si está definida.
@@ -28,6 +30,7 @@ agente_en_api=0
 amd=0
 simular=0
 voces_euskera=0
+solo_voz=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -41,7 +44,8 @@ while [ $# -gt 0 ]; do
     --amd) amd=1; shift ;;
     --simular) simular=1; shift ;;
     --voces-euskera) voces_euskera=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    --solo-voz) solo_voz=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "opción desconocida: $1" >&2; exit 2 ;;
   esac
 done
@@ -53,6 +57,21 @@ hecho() { printf '    \033[32m%s\033[0m\n' "$*"; }
 aviso() { printf '    \033[33m%s\033[0m\n' "$*"; }
 # Lee perfiles.json con Python (lo hay en cualquier Linux con escritorio).
 json() { python3 -c "import json,sys; d=json.load(open('$perfiles')); $1" "${@:2}"; }
+
+# ── Solo la voz en euskera ────────────────────────────────────────────────
+if [ "$solo_voz" = 1 ]; then
+  paso "uv (gestor de Python)"
+  if ! command -v uv >/dev/null 2>&1; then
+    [ -x "$HOME/.local/bin/uv" ] || curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+  hecho "$(command -v uv)"
+  paso "Voz en euskera (Maider)"
+  uv run --no-project --python 3.13 --with onnx python "$aqui/voz_euskera.py" \
+    --datos "${KOMUNTA_DATOS:-${XDG_DATA_HOME:-$HOME/.local/share}/app.komunta.editor}"
+  hecho "listo"
+  exit 0
+fi
 
 # ── 1. Tarjeta y perfil ─────────────────────────────────────────────────
 paso "Tarjeta gráfica"

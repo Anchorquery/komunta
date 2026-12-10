@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+﻿# SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Komunikia
 #
 # Instala la IA local de Komunta en Windows y lo deja todo configurado:
@@ -21,6 +21,10 @@
 #   ... -SinOllama -SinModelos       # saltar partes
 #   ... -AgenteEnApi                 # el agente sigue con Gemini/Claude; Ollama solo instalado
 #   ... -VocesEuskera                # añadir la voz en euskera «Maider» al lector
+#   ... -SoloVoz                     # solo la voz en euskera (lo usa el botón de Ajustes)
+#
+# Komunta lo lanza también desde Ajustes › Montaje e IA › IA local, y lee
+# sus pasos (las líneas «==> ...») para enseñar el progreso.
 
 [CmdletBinding()]
 param(
@@ -33,10 +37,13 @@ param(
     [switch]$SinModelos,
     [switch]$AgenteEnApi,
     [switch]$Amd,
-    [switch]$VocesEuskera
+    [switch]$VocesEuskera,
+    [switch]$SoloVoz
 )
 
 $ErrorActionPreference = "Stop"
+# Lo que se escribe, en UTF-8: Komunta lo lee por una tubería.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ProgressPreference = "SilentlyContinue"
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $config = Get-Content -Raw -Encoding UTF8 (Join-Path $aqui "perfiles.json") | ConvertFrom-Json
@@ -44,6 +51,27 @@ $config = Get-Content -Raw -Encoding UTF8 (Join-Path $aqui "perfiles.json") | Co
 function Paso($texto) { Write-Host ""; Write-Host "==> $texto" -ForegroundColor Cyan }
 function Hecho($texto) { Write-Host "    $texto" -ForegroundColor Green }
 function Aviso($texto) { Write-Host "    $texto" -ForegroundColor Yellow }
+
+function Uv {
+    $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
+    if (-not $uv) {
+        $uv = Join-Path $env:USERPROFILE ".local\bin\uv.exe"
+        if (-not (Test-Path $uv)) { Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression | Out-Null }
+    }
+    return $uv
+}
+
+# ── Solo la voz en euskera ──────────────────────────────────────────────
+if ($SoloVoz) {
+    Paso "uv (gestor de Python)"
+    $uv = Uv
+    Hecho $uv
+    Paso "Voz en euskera (Maider)"
+    & $uv run --no-project --python 3.13 --with onnx python (Join-Path $aqui "voz_euskera.py") --datos (Join-Path $env:LOCALAPPDATA "app.komunta.editor")
+    if ($LASTEXITCODE -ne 0) { throw "la voz no se instaló" }
+    Hecho "listo"
+    exit 0
+}
 
 # ── 1. Tarjeta y perfil ─────────────────────────────────────────────────
 Paso "Tarjeta gráfica"
@@ -71,11 +99,7 @@ $venv = Join-Path $Carpeta "venv"
 
 # ── 2. uv y Python ──────────────────────────────────────────────────────
 Paso "uv (gestor de Python)"
-$uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
-if (-not $uv) {
-    Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression
-    $uv = Join-Path $env:USERPROFILE ".local\bin\uv.exe"
-}
+$uv = Uv
 Hecho $uv
 
 # ── 3. ComfyUI ──────────────────────────────────────────────────────────

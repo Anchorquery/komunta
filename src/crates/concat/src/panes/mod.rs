@@ -36,6 +36,7 @@ pub mod media_bin;
 pub mod monitor;
 pub mod montaje;
 pub mod montaje_ajustes;
+pub mod montaje_ia_instalar;
 pub mod montaje_ia_local;
 pub mod montaje_corrida;
 pub mod montaje_analisis;

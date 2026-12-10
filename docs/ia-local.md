@@ -21,7 +21,27 @@ licencia (LTX-2 Community: gratis por debajo de 10 M$ de facturación anual).
 Se han dejado fuera a propósito HunyuanVideo 1.5 y MiniMax H3, porque sus
 licencias excluyen la Unión Europea.
 
-## Instalar
+## Instalar desde la app (lo normal)
+
+Komunta trae el instalador dentro (carpeta `ia-local` junto al programa). En
+**Ajustes › Montaje e IA › IA local**:
+
+1. Komunta dice qué tarjeta tienes y qué perfil le va. Elige el perfil (por
+   defecto, el recomendado) y mira el espacio que hace falta y el que hay.
+2. Pulsa **Instalar IA local**. Sale un paso cada vez («ComfyUI», «Modelos:
+   Wan 2.2...»), con barra en las descargas de modelos y la última línea del
+   instalador. Se puede seguir usando Komunta mientras tanto.
+3. **Cancelar** lo para; lo bajado se queda y **Actualizar / reanudar** sigue
+   donde iba. Ese mismo botón, con un perfil más alto, añade los modelos de más
+   calidad.
+4. **Añadir voz en euskera** instala solo la voz Maider.
+5. **Desinstalar** (pide un segundo clic) borra la carpeta de la instalación,
+   `ia-local.json` y la voz, y quita el modelo de Ollama. Ollama y los flujos
+   propios del equipo se quedan.
+
+Por debajo lanza el mismo `instalar.ps1` que se puede usar a mano (abajo).
+
+## Instalar a mano
 
 Hace falta una tarjeta NVIDIA (o AMD, con `-Amd`). En Windows, desde la
 carpeta del repositorio y sin permisos de administrador:
