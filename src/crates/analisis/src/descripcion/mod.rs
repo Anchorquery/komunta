@@ -18,6 +18,8 @@ pub mod anthropic;
 pub mod contacto;
 pub mod cuota;
 #[cfg(feature = "describir")]
+pub mod deepseek;
+#[cfg(feature = "describir")]
 pub mod describir;
 #[cfg(feature = "gemini")]
 pub mod google;

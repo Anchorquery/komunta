@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use crate::proveedores::Proveedor;
 
 /// The AIs that can plan, by the settings' name for each.
-pub const CEREBROS: [&str; 7] = [
+pub const CEREBROS: [&str; 8] = [
     "claude_code",
     "anthropic",
     "google",
     "openai",
+    "deepseek",
     "codex",
     "gemini_cli",
     "manual",
@@ -21,10 +22,11 @@ pub const CEREBROS: [&str; 7] = [
 
 /// Who describes the clips to the planner: an API with its key, or a
 /// command-line AI on the subscription signed in, with none.
-pub const DESCRIPCIONES: [&str; 7] = [
+pub const DESCRIPCIONES: [&str; 8] = [
     "auto",
     "google",
     "anthropic",
+    "deepseek",
     "codex",
     "gemini_cli",
     "claude_code",
@@ -33,6 +35,18 @@ pub const DESCRIPCIONES: [&str; 7] = [
 
 /// How hard Codex thinks: "" leaves it as Codex is set.
 pub const ESFUERZOS_CODEX: [&str; 5] = ["", "low", "medium", "high", "xhigh"];
+
+/// How hard DeepSeek thinks over the plan: not at all, a little, much or
+/// as much as it can.
+pub const ESFUERZOS_DEEPSEEK: [&str; 4] = ["none", "low", "high", "max"];
+
+/// How hard GPT thinks over the plan: what gpt-5.5 takes, from none to
+/// xhigh. The o-series takes only low to high, and is held to them.
+pub const ESFUERZOS_OPENAI: [&str; 5] = ["none", "low", "medium", "high", "xhigh"];
+
+/// How hard Gemini thinks over the plan: "" leaves it as the model is set.
+/// "minimal" is not offered: 3.8 Flash and 3.1 Pro refuse it.
+pub const ESFUERZOS_GOOGLE: [&str; 4] = ["", "low", "medium", "high"];
 
 /// How hard Claude thinks over the plan.
 pub const ESFUERZOS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -76,6 +90,12 @@ pub struct Ia {
     pub descripcion: Option<String>,
     /// How hard Codex thinks, planning or describing ([`ESFUERZOS_CODEX`]).
     pub esfuerzo_codex: Option<String>,
+    /// How hard DeepSeek thinks over the plan ([`ESFUERZOS_DEEPSEEK`]).
+    pub esfuerzo_deepseek: Option<String>,
+    /// How hard GPT thinks over the plan ([`ESFUERZOS_OPENAI`]).
+    pub esfuerzo_openai: Option<String>,
+    /// How hard Gemini thinks over the plan ([`ESFUERZOS_GOOGLE`]).
+    pub esfuerzo_google: Option<String>,
     /// The whisper that hears Spanish, by its ggml id.
     pub transcripcion_es: Option<String>,
     /// The whisper that hears Basque, by its ggml id.
@@ -139,6 +159,15 @@ impl Ia {
         if let Some(esfuerzo) = self.esfuerzo_codex.as_ref().filter(|e| !e.is_empty()) {
             poner("ia.codex.esfuerzo".into(), esfuerzo.clone().into());
         }
+        if let Some(esfuerzo) = &self.esfuerzo_deepseek {
+            poner("ia.deepseek.razonamiento".into(), esfuerzo.clone().into());
+        }
+        if let Some(esfuerzo) = &self.esfuerzo_openai {
+            poner("ia.openai.razonamiento".into(), esfuerzo.clone().into());
+        }
+        if let Some(esfuerzo) = self.esfuerzo_google.as_ref().filter(|e| !e.is_empty()) {
+            poner("ia.google.razonamiento".into(), esfuerzo.clone().into());
+        }
         match self.descripcion.as_deref() {
             Some("ninguno") => poner("descripcion.modo".into(), "ninguno".into()),
             Some(proveedor) => {
@@ -191,6 +220,9 @@ mod tests {
             esfuerzo: Some("medium".into()),
             descripcion: Some("google".into()),
             esfuerzo_codex: Some("low".into()),
+            esfuerzo_deepseek: None,
+            esfuerzo_openai: None,
+            esfuerzo_google: None,
             transcripcion_es: Some("large-v3-turbo-q5_0".into()),
             transcripcion_eu: None,
             transcripcion_dispositivo: None,
@@ -209,6 +241,36 @@ mod tests {
         );
         assert_eq!(ia.modelo(Proveedor::Anthropic), "claude-sonnet-5-5");
         assert_eq!(ia.whisper(), ("large-v3-turbo-q5_0", WHISPER_EU));
+    }
+
+    #[test]
+    fn deepseek_s_thinking_goes_to_its_own_setting() {
+        let ia = Ia {
+            esfuerzo_deepseek: Some("none".into()),
+            ..Ia::default()
+        };
+        assert_eq!(
+            Value::Object(ia.cambios()),
+            json!({"ia.deepseek.razonamiento": "none"})
+        );
+    }
+
+    #[test]
+    fn gpt_and_gemini_think_as_their_own_settings_and_gemini_s_own_level_sets_nothing() {
+        let ia = Ia {
+            esfuerzo_openai: Some("xhigh".into()),
+            esfuerzo_google: Some("medium".into()),
+            ..Ia::default()
+        };
+        assert_eq!(
+            Value::Object(ia.cambios()),
+            json!({"ia.openai.razonamiento": "xhigh", "ia.google.razonamiento": "medium"})
+        );
+        let del_modelo = Ia {
+            esfuerzo_google: Some(String::new()),
+            ..Ia::default()
+        };
+        assert!(del_modelo.cambios().is_empty());
     }
 
     #[test]

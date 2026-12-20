@@ -9,7 +9,7 @@ ia:
   #     codex        `codex exec`       (OpenAI Codex CLI: codex login)
   #     gemini_cli   `gemini -p`        (Gemini CLI: sign in with Google when it opens)
   #   By API (key kept in Settings, paid per use):
-  #     anthropic, openai, google
+  #     anthropic, openai, google, deepseek
   #   manual         leaves ia/pedido.md and waits for ia/plan.json
   modo: claude_code
   timeout_seg: 1200
@@ -23,6 +23,8 @@ ia:
   gemini_cli: {}
   anthropic: {modelo: claude-opus-5-5, esfuerzo: high}
   openai: {modelo: gpt-5.5, razonamiento: high}
+  # deepseek-flash sees the contact sheets; deepseek-v4-pro does not. razonamiento: none | low | high | max
+  deepseek: {modelo: deepseek-flash, razonamiento: high}
   google:
     modelo: gemini-flash-latest
     # Each Gemini model has its own daily quota: when the chosen one runs out, these are used.

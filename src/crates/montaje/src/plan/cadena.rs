@@ -14,20 +14,21 @@ use serde_json::Value;
 use super::anthropic::Anthropic;
 use super::cerebro::{Conector, Fallo, Material, planificar_como};
 use super::clis::{ClaudeCode, Codex, GeminiCli};
+use super::deepseek::DeepSeek;
 use super::google::Google;
 use super::openai::OpenAi;
 
 /// Every `ia.modo`, as the error lists them.
-const MODOS: [&str; 7] = ["manual", "claude_code", "codex", "gemini_cli", "anthropic", "openai", "google"];
+const MODOS: [&str; 8] = ["manual", "claude_code", "codex", "gemini_cli", "anthropic", "openai", "google", "deepseek"];
 /// The planners that need a key, by their `ia.modo`.
-const CON_CLAVE: [&str; 3] = ["anthropic", "openai", "google"];
+const CON_CLAVE: [&str; 4] = ["anthropic", "openai", "google", "deepseek"];
 
 /// What a planner may need besides its own settings.
 #[derive(Clone, Debug, Default)]
 pub struct Entorno {
     /// The engine's settings, the team's choices on top.
     pub config: Value,
-    /// The API keys, by provider: "anthropic", "openai", "google".
+    /// The API keys, by provider: "anthropic", "openai", "google", "deepseek".
     pub claves: HashMap<String, String>,
     /// Where Gemini's daily quota is counted.
     pub cuota: PathBuf,
@@ -159,6 +160,7 @@ fn conector(modo: &str, entorno: &Entorno) -> Box<dyn Conector> {
         "gemini_cli" => Box::new(GeminiCli::new(entorno)),
         "anthropic" => Box::new(Anthropic::new(entorno, entorno.clave("anthropic"))),
         "openai" => Box::new(OpenAi::new(entorno, entorno.clave("openai"))),
+        "deepseek" => Box::new(DeepSeek::new(entorno, entorno.clave("deepseek"))),
         _ => Box::new(Google::new(entorno, entorno.clave("google"))),
     }
 }
@@ -185,6 +187,11 @@ mod tests {
         con_claves.claves.insert("anthropic".into(), "clave".into());
         let cadena = Cadena::crear(&con_claves).unwrap().unwrap();
         assert_eq!(nombres(&cadena), ["claude_code", "anthropic", "codex"]);
+
+        let mut con_deepseek = entorno(json!({"modo": "google", "respaldo": ["deepseek"]}));
+        assert_eq!(nombres(&Cadena::crear(&con_deepseek).unwrap().unwrap()), ["google"], "sin clave no entra");
+        con_deepseek.claves.insert("deepseek".into(), "clave".into());
+        assert_eq!(nombres(&Cadena::crear(&con_deepseek).unwrap().unwrap()), ["google", "deepseek"]);
 
         assert!(Cadena::crear(&entorno(json!({"modo": "manual"}))).unwrap().is_none());
         let viejo = Cadena::crear(&entorno(json!({"modo": "api"}))).unwrap().unwrap();

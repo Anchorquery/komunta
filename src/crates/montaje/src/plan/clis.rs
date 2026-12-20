@@ -107,6 +107,13 @@ impl Comun {
             argumentos.extend([bandera.to_owned(), modelo.clone()]);
         }
     }
+
+    /// The effort the team set, under the program's own flag.
+    fn con_esfuerzo(&self, argumentos: &mut Vec<String>, bandera: &str) {
+        if let Some(esfuerzo) = &self.esfuerzo {
+            argumentos.extend([bandera.to_owned(), esfuerzo.clone()]);
+        }
+    }
 }
 
 /// Where Codex writes its last message: a file of its own in the system's
@@ -147,6 +154,7 @@ impl ClaudeCode {
         let mut argumentos = cadenas(&["-p", "--output-format", "json", "--allowedTools", "Read", "Glob",
             "--permission-mode", "dontAsk"]);
         self.comun.con_modelo(&mut argumentos, "--model");
+        self.comun.con_esfuerzo(&mut argumentos, "--effort");
         if let Some(sesion) = sesion {
             argumentos.extend(["--resume".to_owned(), sesion]);
         }
@@ -512,6 +520,21 @@ mod tests {
         assert!(junto.contains("-m gpt-6-luna"));
         assert!(junto.contains("-c model_reasoning_effort=\"low\""));
         assert!(junto.contains("-s read-only"), "it only reads");
+    }
+
+    #[test]
+    fn claude_code_is_told_its_effort_only_when_set() {
+        let con = |esfuerzo: Option<&str>| {
+            let entorno = Entorno {
+                config: json!({"ia": {"claude_code": esfuerzo.map_or(json!({}), |e| json!({"esfuerzo": e}))}}),
+                ..Entorno::default()
+            };
+            let mut argumentos = Vec::new();
+            Comun::new("claude_code", &entorno).con_esfuerzo(&mut argumentos, "--effort");
+            argumentos
+        };
+        assert!(con(None).is_empty());
+        assert_eq!(con(Some("xhigh")), ["--effort", "xhigh"]);
     }
 
     #[test]

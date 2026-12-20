@@ -9,7 +9,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use super::cadena::Entorno;
-use super::cerebro::{Conector, Fallo};
+use super::cerebro::{Conector, Fallo, fallo_http};
 
 const API: &str = "https://api.openai.com/v1/responses";
 const MODELO: &str = "gpt-5.5";
@@ -50,14 +50,14 @@ impl OpenAi {
             cuerpo["previous_response_id"] = previa.clone().into();
         }
         if let Some(razonamiento) = &self.razonamiento {
-            cuerpo["reasoning"] = json!({"effort": razonamiento});
+            cuerpo["reasoning"] = json!({"effort": nivel_para(&self.modelo, razonamiento)});
         }
         let respuesta: Value = self
             .agente
             .post(API)
             .set("Authorization", &format!("Bearer {clave}"))
             .send_json(cuerpo)
-            .map_err(fallo)?
+            .map_err(|e| fallo_http("openai", e))?
             .into_json()
             .map_err(|e| Fallo::Otro(format!("openai: {e}")))?;
         self.previa = respuesta["id"].as_str().map(str::to_owned);
@@ -90,6 +90,17 @@ impl Conector for OpenAi {
     }
 }
 
+/// `nivel` as `modelo` takes it. gpt-5.5 takes none to xhigh; the o-series
+/// (o1, o3, o4-mini) only low to high, so the nearest of those stands in.
+fn nivel_para<'a>(modelo: &str, nivel: &'a str) -> &'a str {
+    let serie_o = modelo.strip_prefix('o').and_then(|resto| resto.chars().next()).is_some_and(|c| c.is_ascii_digit());
+    match nivel {
+        "none" if serie_o => "low",
+        "xhigh" if serie_o => "high",
+        otro => otro,
+    }
+}
+
 /// What the model wrote: the text of its output messages (the SDK's
 /// `output_text`).
 fn texto_de(respuesta: &Value) -> String {
@@ -102,23 +113,19 @@ fn texto_de(respuesta: &Value) -> String {
         .collect()
 }
 
-fn fallo(error: ureq::Error) -> Fallo {
-    match error {
-        ureq::Error::Status(codigo, respuesta) => {
-            let cuerpo = respuesta.into_string().unwrap_or_default();
-            let mensaje = serde_json::from_str::<Value>(&cuerpo)
-                .ok()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or(cuerpo);
-            Fallo::Otro(format!("openai: {codigo}: {}", mensaje.chars().take(300).collect::<String>()))
-        }
-        ureq::Error::Transport(error) => Fallo::Otro(format!("openai: {error}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_the_model_lacks_becomes_the_nearest_it_has() {
+        assert_eq!(nivel_para("gpt-5.5", "none"), "none");
+        assert_eq!(nivel_para("gpt-5.5", "xhigh"), "xhigh");
+        assert_eq!(nivel_para("o4-mini", "none"), "low");
+        assert_eq!(nivel_para("o3", "xhigh"), "high");
+        assert_eq!(nivel_para("o3", "medium"), "medium");
+        assert_eq!(nivel_para("omni-moderation", "high"), "high", "an `o` is not the o-series");
+    }
 
     #[test]
     fn the_answer_is_the_text_of_its_messages() {

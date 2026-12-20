@@ -44,6 +44,22 @@ impl From<std::io::Error> for Fallo {
     }
 }
 
+/// A failed call to `proveedor`'s API, in a sentence: the status and what
+/// the API said about it.
+pub(super) fn fallo_http(proveedor: &str, error: ureq::Error) -> Fallo {
+    match error {
+        ureq::Error::Status(codigo, respuesta) => {
+            let cuerpo = respuesta.into_string().unwrap_or_default();
+            let mensaje = serde_json::from_str::<Value>(&cuerpo)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or(cuerpo);
+            Fallo::Otro(format!("{proveedor}: {codigo}: {}", mensaje.chars().take(300).collect::<String>()))
+        }
+        ureq::Error::Transport(error) => Fallo::Otro(format!("{proveedor}: {error}")),
+    }
+}
+
 /// One planner: an API or a command-line AI, keeping its own conversation.
 pub trait Conector: Send {
     /// Its `ia.modo` name: "anthropic", "claude_code"...

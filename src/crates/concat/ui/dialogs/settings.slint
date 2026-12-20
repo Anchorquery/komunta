@@ -80,6 +80,9 @@ export struct ProveedorIaData {
     models: [string],
     /// What the chosen model is good for.
     note: string,
+    /// What the team should know before sending it anything: empty for
+    /// most providers.
+    warning: string,
 }
 
 /// Komunta's Settings › Montaje e IA: where the montage keeps its things,
@@ -97,6 +100,15 @@ export struct MontajeSettingsData {
     /// Claude's effort.
     effort: int,
     efforts: [string],
+    /// How hard DeepSeek thinks.
+    deepseek-effort: int,
+    deepseek-efforts: [string],
+    /// How hard GPT thinks.
+    openai-effort: int,
+    openai-efforts: [string],
+    /// How hard Gemini thinks: 0 is as the model is set.
+    google-effort: int,
+    google-efforts: [string],
     /// Who describes the clips.
     describer: int,
     describers: [string],
@@ -1930,6 +1942,13 @@ export component SettingsDialog inherits Modal {
                                 wrap: word-wrap;
                             }
                         }
+
+                        if provider.warning != "": Text {
+                            text: provider.warning;
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
                     }
 
                     Text {
@@ -1942,6 +1961,42 @@ export component SettingsDialog inherits Modal {
                         options: root.montaje.efforts;
                         current: root.montaje.effort;
                         changed(index) => { root.montaje-choice("effort", index); }
+                    }
+
+                    Text {
+                        text: I18n.t("montaje.deepseekEffort");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                    }
+
+                    Select {
+                        options: root.montaje.deepseek-efforts;
+                        current: root.montaje.deepseek-effort;
+                        changed(index) => { root.montaje-choice("deepseek-effort", index); }
+                    }
+
+                    Text {
+                        text: I18n.t("montaje.openaiEffort");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                    }
+
+                    Select {
+                        options: root.montaje.openai-efforts;
+                        current: root.montaje.openai-effort;
+                        changed(index) => { root.montaje-choice("openai-effort", index); }
+                    }
+
+                    Text {
+                        text: I18n.t("montaje.googleEffort");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                    }
+
+                    Select {
+                        options: root.montaje.google-efforts;
+                        current: root.montaje.google-effort;
+                        changed(index) => { root.montaje-choice("google-effort", index); }
                     }
                 }
 

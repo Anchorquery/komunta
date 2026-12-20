@@ -11,12 +11,13 @@ use serde_json::Value;
 use crate::ia::Ia;
 use crate::llavero::{self, Llavero};
 use crate::plan::clis::MiradorCli;
+use crate::plan::deepseek;
 use crate::proveedores::Proveedor;
 
 /// A provider that can describe, with what it needs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Descriptor {
-    /// Google or Anthropic.
+    /// Google, Anthropic or DeepSeek.
     pub proveedor: Proveedor,
     /// Its API key.
     pub clave: String,
@@ -88,27 +89,36 @@ fn preferido(ia: &Ia, config: &Value) -> Option<String> {
 
 /// `preferido` first; "auto" prefers the planner's own provider when it
 /// can look at material - Claude, when `cerebro` is Anthropic's API or
-/// Claude Code - and Gemini otherwise.
-fn orden(preferido: &str, cerebro: Option<&str>) -> [Proveedor; 2] {
-    let claude_primero = match preferido {
-        "auto" => cerebro == Some("anthropic"),
-        otro => otro == "anthropic",
+/// DeepSeek, when it is DeepSeek's - and Gemini otherwise. DeepSeek, which
+/// takes what it is shown to servers of its own, describes only when it
+/// plans or the team chose it; Claude and Gemini stay behind it.
+fn orden(preferido: &str, cerebro: Option<&str>) -> Vec<Proveedor> {
+    let quien = match preferido {
+        "auto" => cerebro.unwrap_or_default(),
+        otro => otro,
     };
-    if claude_primero {
+    let [primero, segundo] = if quien == "anthropic" {
         [Proveedor::Anthropic, Proveedor::Google]
     } else {
         [Proveedor::Google, Proveedor::Anthropic]
+    };
+    if quien == "deepseek" {
+        vec![Proveedor::DeepSeek, primero, segundo]
+    } else {
+        vec![primero, segundo]
     }
 }
 
 /// The models to describe with: the team's choice, else the engine's -
 /// for Gemini, `descripcion.modelo` or `ia.google.modelo`, then
-/// `ia.google.respaldo`, each with a quota of its own.
+/// `ia.google.respaldo`, each with a quota of its own. DeepSeek's must see
+/// pictures: its text-only model describes through the one that does.
 pub fn modelos(proveedor: Proveedor, ia: &Ia, config: &Value) -> Vec<String> {
     let del_equipo = ia.modelos.get(proveedor.id()).cloned();
     let del_motor = config["ia"][proveedor.id()]["modelo"].as_str().map(str::to_owned);
     if proveedor != Proveedor::Google {
         let modelo = del_equipo.or(del_motor).unwrap_or_else(|| proveedor.modelo_por_defecto().into());
+        let modelo = if proveedor == Proveedor::DeepSeek { deepseek::con_imagenes(modelo) } else { modelo };
         return vec![modelo];
     }
     let principal = del_equipo
@@ -166,6 +176,31 @@ descripcion:
         assert_eq!(descriptores[0].modelos, ["claude-opus-5-5"]);
         assert_eq!(descriptores[1].modelos, ["gemini-flash-latest", "gemini-2.5-flash"]);
         assert_eq!(descriptores[1].limite_diario, Some(20));
+    }
+
+    #[test]
+    fn deepseek_describes_only_when_it_plans_or_is_chosen_and_always_through_a_model_that_sees() {
+        let planea = Ia {
+            cerebro: Some("deepseek".into()),
+            ..Ia::default()
+        };
+        let orden = |ia: &Ia| elegir(ia, &config(), ambas).iter().map(|d| d.proveedor).collect::<Vec<_>>();
+        assert_eq!(orden(&planea), [Proveedor::DeepSeek, Proveedor::Google, Proveedor::Anthropic]);
+        let con_gpt = Ia {
+            cerebro: Some("openai".into()),
+            ..Ia::default()
+        };
+        assert_eq!(orden(&con_gpt), [Proveedor::Google, Proveedor::Anthropic], "nobody asked for it");
+
+        let mut elegido = Ia {
+            descripcion: Some("deepseek".into()),
+            ..Ia::default()
+        };
+        elegido.modelos.insert("deepseek".into(), "deepseek-v4-pro".into());
+        let descriptores = elegir(&elegido, &config(), ambas);
+        assert_eq!(descriptores[0].proveedor, Proveedor::DeepSeek);
+        assert_eq!(descriptores[0].modelos, ["deepseek-flash"], "v4-pro cannot see the strips");
+        assert_eq!(descriptores[0].limite_diario, None);
     }
 
     #[test]

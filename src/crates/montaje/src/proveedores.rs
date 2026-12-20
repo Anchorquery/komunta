@@ -13,6 +13,8 @@ pub enum Proveedor {
     OpenAi,
     /// Gemini.
     Google,
+    /// DeepSeek.
+    DeepSeek,
 }
 
 /// A model worth offering before the provider has been asked for its list.
@@ -26,7 +28,12 @@ pub struct Recomendado {
 
 impl Proveedor {
     /// Every provider, in the order the settings list them.
-    pub const TODOS: [Proveedor; 3] = [Proveedor::Anthropic, Proveedor::OpenAi, Proveedor::Google];
+    pub const TODOS: [Proveedor; 4] = [
+        Proveedor::Anthropic,
+        Proveedor::OpenAi,
+        Proveedor::Google,
+        Proveedor::DeepSeek,
+    ];
 
     /// The engine's name for it: `--ia`, `ia.respaldo`, `ia.<id>.modelo`.
     pub fn id(self) -> &'static str {
@@ -34,6 +41,7 @@ impl Proveedor {
             Proveedor::Anthropic => "anthropic",
             Proveedor::OpenAi => "openai",
             Proveedor::Google => "google",
+            Proveedor::DeepSeek => "deepseek",
         }
     }
 
@@ -50,6 +58,7 @@ impl Proveedor {
             Proveedor::Anthropic => "Anthropic (Claude)",
             Proveedor::OpenAi => "OpenAI (GPT)",
             Proveedor::Google => "Google (Gemini)",
+            Proveedor::DeepSeek => "DeepSeek",
         }
     }
 
@@ -59,6 +68,7 @@ impl Proveedor {
             Proveedor::Anthropic => "ANTHROPIC_API_KEY",
             Proveedor::OpenAi => "OPENAI_API_KEY",
             Proveedor::Google => "GEMINI_API_KEY",
+            Proveedor::DeepSeek => "DEEPSEEK_API_KEY",
         }
     }
 
@@ -93,6 +103,16 @@ impl Proveedor {
                     nota: "Más capaz; límites muy bajos en el plan gratuito",
                 },
             ],
+            Proveedor::DeepSeek => &[
+                Recomendado {
+                    id: "deepseek-flash",
+                    nota: "Muy barato; ve las hojas de contacto",
+                },
+                Recomendado {
+                    id: "deepseek-v4-pro",
+                    nota: "Más capaz, pero no ve imágenes: decide solo con el texto",
+                },
+            ],
         }
     }
 
@@ -119,6 +139,9 @@ impl Proveedor {
             Proveedor::Google => agente
                 .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000")
                 .set("x-goog-api-key", clave),
+            Proveedor::DeepSeek => agente
+                .get("https://api.deepseek.com/models")
+                .set("Authorization", &format!("Bearer {clave}")),
         };
         let respuesta = peticion.call().map_err(|error| explicar(self, error))?;
         let ilegible = |error: &dyn std::fmt::Display| {
@@ -191,6 +214,7 @@ fn sirve(proveedor: Proveedor, id: &str) -> bool {
         Proveedor::Anthropic => id.starts_with("claude"),
         Proveedor::OpenAi => id.starts_with("gpt") || id.starts_with("chatgpt") || es_serie_o(id),
         Proveedor::Google => id.starts_with("gemini"),
+        Proveedor::DeepSeek => id.starts_with("deepseek"),
     };
     prefijo && !FUERA.iter().any(|palabra| id.contains(palabra))
 }
@@ -210,6 +234,9 @@ fn explicar(proveedor: Proveedor, error: ureq::Error) -> String {
         }
         ureq::Error::Status(400, _) if proveedor == Proveedor::Google => {
             format!("{nombre} no acepta la clave: revisa que esté completa y activa.")
+        }
+        ureq::Error::Status(402, _) => {
+            format!("{nombre} dice que no queda saldo: recarga la cuenta.")
         }
         ureq::Error::Status(429, _) => {
             format!("{nombre} dice que se ha superado el límite: prueba en un rato.")
@@ -270,6 +297,17 @@ mod tests {
             modelos(Proveedor::Google, &cuerpo),
             ["gemini-flash-latest", "gemini-2.5-pro"]
         );
+    }
+
+    #[test]
+    fn deepseek_lists_its_own_models_recommended_first() {
+        let cuerpo = json!({"data": [{"id": "deepseek-v4-pro"}, {"id": "otro-modelo"}, {"id": "deepseek-flash"}]});
+        assert_eq!(
+            modelos(Proveedor::DeepSeek, &cuerpo),
+            ["deepseek-flash", "deepseek-v4-pro"]
+        );
+        assert_eq!(Proveedor::DeepSeek.variable(), "DEEPSEEK_API_KEY");
+        assert_eq!(Proveedor::desde_id("deepseek"), Some(Proveedor::DeepSeek));
     }
 
     #[test]

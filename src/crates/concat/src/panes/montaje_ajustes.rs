@@ -31,6 +31,12 @@ const RESPALDO_DEL_MOTOR: [&str; 2] = ["anthropic", "openai"];
 /// Claude's effort when none is chosen, as the settings come.
 const ESFUERZO_DEL_MOTOR: &str = "high";
 
+/// DeepSeek's thinking when none is chosen, as the settings come.
+const ESFUERZO_DEEPSEEK_DEL_MOTOR: &str = "high";
+
+/// GPT's thinking when none is chosen, as the settings come.
+const ESFUERZO_OPENAI_DEL_MOTOR: &str = "high";
+
 /// Where a provider's key comes from, when it has one.
 #[derive(Clone, Debug, PartialEq)]
 enum Origen {
@@ -110,6 +116,18 @@ impl AjustesIa {
                 elegida.respaldo = Some(respaldo);
             }
             "effort" => elegida.esfuerzo = ia::ESFUERZOS.get(indice).map(|e| (*e).to_owned()),
+            "deepseek-effort" => {
+                elegida.esfuerzo_deepseek = ia::ESFUERZOS_DEEPSEEK.get(indice).map(|e| (*e).to_owned())
+            }
+            "openai-effort" => {
+                elegida.esfuerzo_openai = ia::ESFUERZOS_OPENAI.get(indice).map(|e| (*e).to_owned())
+            }
+            "google-effort" => {
+                elegida.esfuerzo_google = ia::ESFUERZOS_GOOGLE
+                    .get(indice)
+                    .filter(|e| !e.is_empty())
+                    .map(|e| (*e).to_owned())
+            }
             "codex-effort" => {
                 elegida.esfuerzo_codex = ia::ESFUERZOS_CODEX
                     .get(indice)
@@ -287,6 +305,35 @@ impl AjustesIa {
                 .iter()
                 .map(|e| t(&format!("montaje.effort.{e}"))),
         );
+        let razonamiento = ia.esfuerzo_deepseek.as_deref().unwrap_or(ESFUERZO_DEEPSEEK_DEL_MOTOR);
+        datos.deepseek_effort = ia::ESFUERZOS_DEEPSEEK
+            .iter()
+            .position(|e| *e == razonamiento)
+            .unwrap_or(2) as i32;
+        datos.deepseek_efforts = strings(
+            ia::ESFUERZOS_DEEPSEEK
+                .iter()
+                .map(|e| t(&format!("montaje.effort.{e}"))),
+        );
+        let razonamiento = ia.esfuerzo_openai.as_deref().unwrap_or(ESFUERZO_OPENAI_DEL_MOTOR);
+        datos.openai_effort = ia::ESFUERZOS_OPENAI
+            .iter()
+            .position(|e| *e == razonamiento)
+            .unwrap_or(3) as i32;
+        datos.openai_efforts = strings(
+            ia::ESFUERZOS_OPENAI
+                .iter()
+                .map(|e| t(&format!("montaje.effort.{e}"))),
+        );
+        let pensamiento = ia.esfuerzo_google.as_deref().unwrap_or("");
+        datos.google_effort = ia::ESFUERZOS_GOOGLE
+            .iter()
+            .position(|e| *e == pensamiento)
+            .unwrap_or(0) as i32;
+        datos.google_efforts = strings(ia::ESFUERZOS_GOOGLE.iter().map(|e| match *e {
+            "" => t("montaje.googleEffortDefault"),
+            nivel => t(&format!("montaje.effort.{nivel}")),
+        }));
         let describe = ia.descripcion.as_deref().unwrap_or("auto");
         datos.describer = ia::DESCRIPCIONES
             .iter()
@@ -342,6 +389,12 @@ impl AjustesIa {
             .find(|r| r.id == elegido)
             .map(|r| r.nota)
             .unwrap_or_default();
+        // The one provider whose servers are in another jurisdiction than
+        // the team's, and with no deal behind it: said where the key goes.
+        let aviso = match proveedor {
+            Proveedor::DeepSeek => t("montaje.deepseekPrivacy"),
+            _ => String::new(),
+        };
         ProveedorIaData {
             id: proveedor.id().into(),
             name: proveedor.nombre().into(),
@@ -357,6 +410,7 @@ impl AjustesIa {
             model: modelos.iter().position(|m| m == elegido).unwrap_or(0) as i32,
             models: strings(modelos.iter().cloned()),
             note: nota.into(),
+            warning: aviso.into(),
         }
     }
 

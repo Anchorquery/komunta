@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::anthropic::{self, Claude, ErrorClaude};
 use super::contacto;
 use super::cuota::Cuota;
+use super::deepseek::{self, DeepSeek, ErrorDeepSeek};
 use super::google::{self, ErrorGemini, Gemini};
 use super::respuesta::{self, Tramo};
 use super::{Descripcion, Mirador, Pendiente, Tipo, lotes, numero, pendientes, redondear, tiras};
@@ -49,6 +50,13 @@ pub enum Proveedor {
         /// The model.
         modelo: String,
     },
+    /// DeepSeek, which describes through the model that sees pictures.
+    DeepSeek {
+        /// The API key.
+        clave: String,
+        /// The model.
+        modelo: String,
+    },
     /// A command-line AI, on the subscription signed in on this computer.
     Cli(Arc<dyn Mirador>),
 }
@@ -59,6 +67,7 @@ impl Proveedor {
         match self {
             Proveedor::Google { .. } => "google",
             Proveedor::Anthropic { .. } => "anthropic",
+            Proveedor::DeepSeek { .. } => "deepseek",
             Proveedor::Cli(mirador) => mirador.nombre(),
         }
     }
@@ -130,6 +139,16 @@ pub fn describir(encargo: &Encargo, mut avisar: impl FnMut(&str)) -> io::Result<
                     Err(error) => Err(Fallo::Parar(error.to_string())),
                 };
                 let mirada = Mirada { quien: "Claude", hojas_por_peticion: anthropic::HOJAS_POR_PETICION };
+                con_tiras(encargo, &mirada, mirar, pendientes, &mut archivo, &mut avisar)?
+            }
+            Proveedor::DeepSeek { clave, modelo } => {
+                let deepseek = DeepSeek::new(clave.clone(), modelo.clone());
+                let mirar = |hojas: &[PathBuf], texto: &str| match deepseek.describir(hojas, texto) {
+                    Ok(texto) => Ok(texto),
+                    Err(error @ ErrorDeepSeek::Cortado) => Err(Fallo::Saltar(error.to_string())),
+                    Err(error) => Err(Fallo::Parar(error.to_string())),
+                };
+                let mirada = Mirada { quien: "DeepSeek", hojas_por_peticion: deepseek::HOJAS_POR_PETICION };
                 con_tiras(encargo, &mirada, mirar, pendientes, &mut archivo, &mut avisar)?
             }
             Proveedor::Cli(mirador) => {

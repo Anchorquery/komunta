@@ -12,6 +12,7 @@ pub mod anthropic;
 pub mod cadena;
 pub mod cerebro;
 pub mod clis;
+pub mod deepseek;
 pub mod google;
 pub mod openai;
 pub mod pedido;

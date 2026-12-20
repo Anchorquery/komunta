@@ -111,8 +111,8 @@ impl Proveedor for Generico {
     }
 }
 
-/// The request for `pedido`, and its options: reasoning kept low, as a
-/// chat wants it, and the calls the step allows.
+/// The request for `pedido` to `modelo`, and its options: reasoning kept
+/// low, as a chat wants it, and the calls the step allows.
 fn peticion(pedido: &Pedido<'_>, esfuerzo: Esfuerzo) -> (ChatRequest, ChatOptions) {
     let herramientas: Vec<Tool> = pedido
         .herramientas
@@ -141,7 +141,7 @@ fn peticion(pedido: &Pedido<'_>, esfuerzo: Esfuerzo) -> (ChatRequest, ChatOption
     (peticion, opciones)
 }
 
-/// `esfuerzo` as genai names it.
+/// `esfuerzo` as genai names it. DeepSeek reads "medium" as its "high".
 fn razonamiento(esfuerzo: Esfuerzo) -> ReasoningEffort {
     match esfuerzo {
         Esfuerzo::Bajo => ReasoningEffort::Low,

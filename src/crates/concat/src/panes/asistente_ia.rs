@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Komunikia
 
 //! Which AI the agent talks to: the one the montage plans with, when it
-//! plans through an API - Claude, GPT or Gemini - and has its key; Gemini
+//! plans through an API - Claude, GPT, DeepSeek or Gemini - and has its key; Gemini
 //! otherwise. Gemini goes through the harness's own adapter, the rest
 //! through genai's.
 
@@ -78,10 +78,16 @@ fn elegido(ia: &Ia) -> montaje::Proveedor {
 }
 
 /// The models of `proveedor` in the order they are asked: the montage's
-/// one for an API other than Google's; for Gemini, the agent's own first,
-/// then the montage's.
+/// one for an API other than Google's - DeepSeek's, with the one that sees
+/// pictures behind it, for the frames the agent looks at; for Gemini, the
+/// agent's own first, then the montage's.
 fn modelos_de(dirs: &AppDirs, prefs: &Preferences, proveedor: montaje::Proveedor) -> Vec<String> {
     let ia = &prefs.montaje.ia;
+    if proveedor == montaje::Proveedor::DeepSeek {
+        let elegido = ia.modelo(proveedor).to_owned();
+        let con_imagenes = montaje::plan::deepseek::con_imagenes(elegido.clone());
+        return if con_imagenes == elegido { vec![elegido] } else { vec![elegido, con_imagenes] };
+    }
     if proveedor != montaje::Proveedor::Google {
         return vec![ia.modelo(proveedor).to_owned()];
     }
@@ -130,6 +136,7 @@ mod tests {
         assert_eq!(elegido(&con_cerebro("anthropic")), montaje::Proveedor::Anthropic);
         assert_eq!(elegido(&con_cerebro("openai")), montaje::Proveedor::OpenAi);
         assert_eq!(elegido(&con_cerebro("claude_code")), montaje::Proveedor::Google);
+        assert_eq!(elegido(&con_cerebro("deepseek")), montaje::Proveedor::DeepSeek);
         assert_eq!(elegido(&Ia::default()), montaje::Proveedor::Google);
     }
 

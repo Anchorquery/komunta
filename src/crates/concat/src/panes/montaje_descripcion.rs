@@ -1,5 +1,5 @@
 //! A montage's material described, after its analysis and before the
-//! plan: Gemini watching a contact video, or Claude or a command-line AI
+//! plan: Gemini watching a contact video, or Claude, DeepSeek or a command-line AI
 //! (Codex, Gemini CLI, Claude Code: the sign-in, no key) looking at strips
 //! of frames, as Settings and the montage's settings choose (see
 //! `montaje::descripcion`), with the keys kept in the system's credential
@@ -89,6 +89,10 @@ fn proveedor(descriptor: Descriptor) -> Proveedor {
             clave: descriptor.clave,
             modelos: descriptor.modelos,
             limite_diario: descriptor.limite_diario,
+        },
+        montaje::Proveedor::DeepSeek => Proveedor::DeepSeek {
+            clave: descriptor.clave,
+            modelo: descriptor.modelos.into_iter().next().unwrap_or_default(),
         },
         _ => Proveedor::Anthropic {
             clave: descriptor.clave,
