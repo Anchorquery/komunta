@@ -67,6 +67,12 @@ export struct MontajeData {
     models-ok: bool,
     /// Which are missing, and where to get them, when they are not.
     models-note: string,
+    /// What the install button says: the verb and what it will fetch.
+    models-action: string,
+    /// An install of them is under way, how far (0 to 1), and in words.
+    models-busy: bool,
+    models-progress: float,
+    models-progress-text: string,
     processing: int,
     processing-note: string,
     processing-ok: bool,
@@ -655,9 +661,11 @@ export component MontajeDialog inherits Modal {
         }
 
         // A whisper model is missing: say so where the button would be
-        // pressed, with the way to Settings beside it.
+        // pressed, with the way to install it right here and the way to
+        // Settings beside it. While it installs, how far it has come.
         if !root.data.models-ok: VerticalLayout {
             padding-top: 12px;
+            spacing: 10px;
 
             HorizontalLayout {
                 spacing: 12px;
@@ -669,9 +677,43 @@ export component MontajeDialog inherits Modal {
 
                 VerticalLayout {
                     alignment: center;
-                    LinkButton {
+                    spacing: 6px;
+
+                    if !root.data.models-busy: PillButton {
+                        primary: true;
+                        label: root.data.models-action;
+                        clicked => { root.action("install-models"); }
+                    }
+
+                    if !root.data.models-busy: LinkButton {
                         label: I18n.t("common.settings");
                         clicked => { root.action("settings"); }
+                    }
+                }
+            }
+
+            if root.data.models-busy: VerticalLayout {
+                spacing: 6px;
+
+                Progress {
+                    value: root.data.models-progress;
+                    live: true;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.data.models-progress-text;
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        vertical-alignment: center;
+                    }
+
+                    LinkButton {
+                        label: I18n.t("common.cancel");
+                        clicked => { root.action("cancel-install"); }
                     }
                 }
             }

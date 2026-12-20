@@ -35,6 +35,7 @@ use crate::panes::Msg;
 use crate::panes::montaje_ajustes::AjustesIa;
 use crate::panes::montaje_analisis;
 use crate::panes::montaje_corrida::Corrida;
+use crate::panes::montaje_modelos::{self, Instalacion};
 use crate::panes::plantilla::{PlantillaMsg, PlantillaPane};
 use crate::platform;
 use crate::prefs::MontajePrefs;
@@ -82,6 +83,15 @@ pub enum MontajeMsg {
     SettingAction(String),
     /// A provider's key proved: its models, or why it failed.
     Tested(Proveedor, Result<Vec<String>, String>),
+    /// The wizard's install of the whisper models reported: which model,
+    /// and its bytes so far out of its bytes in all.
+    ModelsProgress {
+        id: String,
+        recibido: u64,
+        total: u64,
+    },
+    /// The install ended: every model in, or why not.
+    ModelsDone(Result<(), String>),
 }
 
 /// The montage's state: what is asked, and the run under way.
@@ -141,6 +151,8 @@ pub struct MontajePane {
     correr_al_acabar: bool,
     /// The brand template sheet, opened from beside the brand.
     pub plantilla: PlantillaPane,
+    /// The whisper models the wizard is fetching, when it is.
+    instalando: Option<Instalacion>,
 }
 
 impl Default for MontajePane {
@@ -178,6 +190,7 @@ impl Default for MontajePane {
             ajustes: AjustesIa::default(),
             correr_al_acabar: false,
             plantilla: PlantillaPane::default(),
+            instalando: None,
         }
     }
 }
@@ -345,6 +358,44 @@ impl MontajePane {
                 _ => self.ajustes.accion(&name, studio),
             },
             MontajeMsg::Tested(proveedor, resultado) => self.ajustes.probado(proveedor, resultado),
+            MontajeMsg::ModelsProgress { id, recibido, total } => {
+                if let Some(instalacion) = &mut self.instalando {
+                    instalacion.avance(&id, recibido, total);
+                }
+            }
+            MontajeMsg::ModelsDone(resultado) => self.models_done(resultado, studio),
+        }
+    }
+
+    /// Starts fetching the whisper models the language asked for lacks.
+    /// One install at a time: the button is gone while it runs.
+    fn install_models(&mut self, studio: &Studio) {
+        if self.instalando.is_some() {
+            return;
+        }
+        let pendientes = montaje_modelos::pendientes(
+            &studio.host.dirs,
+            &studio.prefs.montaje.ia,
+            self.idioma(),
+        );
+        if pendientes.is_empty() {
+            return;
+        }
+        self.error.clear();
+        self.instalando = Some(Instalacion::nueva(&pendientes));
+        montaje_modelos::instalar(studio, pendientes.into_iter().map(|p| p.id).collect());
+    }
+
+    /// The install ended. A person's cancel is not an error.
+    fn models_done(&mut self, resultado: Result<(), String>, studio: &mut Studio) {
+        let cancelada = self.instalando.take().is_some_and(|i| i.cancelada());
+        match resultado {
+            Ok(()) => studio.notify(&t("settings.modelReady"), false),
+            Err(_) if cancelada => {}
+            Err(error) => {
+                studio.notify(&error, true);
+                self.error = error;
+            }
         }
     }
 
@@ -481,6 +532,13 @@ impl MontajePane {
             "brand-edit" => {
                 if let Some(id) = self.brand.checked_sub(1).and_then(|i| self.brands.get(i)) {
                     self.plantilla.open_kit(datos(studio).carpeta_marcas(), id);
+                }
+            }
+            "install-models" => self.install_models(studio),
+            "cancel-install" => {
+                if let Some(instalacion) = &mut self.instalando {
+                    instalacion.cancelar();
+                    studio.host.transcriber.cancel_download();
                 }
             }
             "settings" => {
@@ -729,6 +787,11 @@ impl MontajePane {
             return MontajeData::default();
         }
         let models_missing = self.models_missing(studio);
+        let to_install = if models_missing.is_some() {
+            montaje_modelos::pendientes(&studio.host.dirs, &studio.prefs.montaje.ia, self.idioma())
+        } else {
+            Vec::new()
+        };
         let device =
             crate::panes::montaje_ajustes::device_status(&studio.prefs.montaje.ia, self.idioma());
         let mut brands = vec![SharedString::from(t("montaje.noBrand"))];
@@ -767,6 +830,15 @@ impl MontajePane {
             script_note: self.script_note.as_str().into(),
             models_ok: models_missing.is_none(),
             models_note: models_missing.unwrap_or_default().into(),
+            models_action: montaje_modelos::etiqueta(&to_install).into(),
+            models_busy: self.instalando.is_some(),
+            models_progress: self.instalando.as_ref().map_or(0.0, Instalacion::fraccion),
+            models_progress_text: self
+                .instalando
+                .as_ref()
+                .map(Instalacion::texto)
+                .unwrap_or_default()
+                .into(),
             processing: device.index,
             processing_note: device.note.into(),
             processing_ok: device.ok,
