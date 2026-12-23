@@ -332,3 +332,44 @@ mod tests {
         assert!(cpu().contains("threads"));
     }
 }
+
+/// Free bytes on the disk that holds `path` (or its nearest existing
+/// parent), for warning before a large download.
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    let existing = path.ancestors().find(|p| p.exists())?;
+    free_space_at(existing)
+}
+
+#[cfg(windows)]
+fn free_space_at(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0u64;
+    // SAFETY: `wide` is a NUL-terminated path; the out pointer is a live u64.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(available)
+}
+
+#[cfg(unix)]
+fn free_space_at(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a NUL-terminated path; `stats` is a live statvfs.
+    let ok = unsafe { libc::statvfs(c.as_ptr(), &mut stats) } == 0;
+    #[allow(clippy::unnecessary_cast)]
+    ok.then(|| stats.f_bavail as u64 * stats.f_frsize as u64)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn free_space_at(_path: &std::path::Path) -> Option<u64> {
+    None
+}

@@ -49,6 +49,16 @@ cargo run -p montaje -- <carpeta del trabajo> <carpeta del proyecto> [opciones]
 
 Luego, en Komunta, **Abrir proyecto** y elegir la carpeta del proyecto (o `concat.exe --project <carpeta>`). Cada formato es una línea de tiempo del mismo proyecto. Pistas, de abajo arriba: voz y cierre, destello, recursos, garabatos, subtítulos, palabra gigante de los énfasis, música. Los garabatos se dibujan como PNG en `<proyecto>/montaje/garabatos`. Aún no pasa al proyecto: la aparición palabra a palabra (necesita soporte en el motor de texto).
 
+### IA local: vídeo, imagen y agente en tu ordenador
+
+El asistente genera clips de vídeo (de un texto o del fotograma actual), imágenes, amplía resolución, añade fluidez y quita fondos con modelos open-source en tu tarjeta (ComfyUI + Wan 2.2, Z-Image Turbo, Real-ESRGAN, FILM, BiRefNet), y puede pensar con un modelo local en Ollama. La API de Google queda de respaldo. Un instalador lo deja todo listo:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\ia-local\instalar.ps1
+```
+
+Perfiles, opciones, flujos propios y cómo está hecho: [docs/ia-local.md](docs/ia-local.md).
+
 ## Descargar la build de Windows
 
 Pestaña **Actions** → workflow **Komunta (Windows)** → última ejecución en verde → artefacto **Komunta-windows-x86_64**. Dentro van el instalador `Komunta-<versión>-windows-x86_64-setup.exe` y el `.msi`.

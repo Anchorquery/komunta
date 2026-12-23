@@ -32,9 +32,13 @@ pub fn proveedor(studio: &Studio) -> Result<Box<dyn Proveedor>, String> {
 /// [`proveedor`] from the app's folders and settings, with no window: what
 /// the golden tasks run with.
 pub fn proveedor_de(dirs: &AppDirs, prefs: &Preferences) -> Result<Box<dyn Proveedor>, String> {
-    let (proveedor, clave) = cuenta(prefs)?;
     let elegido = &prefs.asistente;
     let esfuerzo = Esfuerzo::desde_id(&elegido.effort);
+    if let Some(local) = modelo_local_en(&dirs.data) {
+        log::info!("asistente: talking to {local} on this computer");
+        return Ok(Box::new(Generico::new(None, vec![local])?.con_esfuerzo(esfuerzo)));
+    }
+    let (proveedor, clave) = cuenta(prefs)?;
     let modelos = primero(modelos_de(dirs, prefs, proveedor), &elegido.model);
     if proveedor == montaje::Proveedor::Google {
         let cuota = datos_de(dirs, &prefs.montaje).carpeta_cache();
@@ -47,7 +51,26 @@ pub fn proveedor_de(dirs: &AppDirs, prefs: &Preferences) -> Result<Box<dyn Prove
 /// The models the agent can ask, in the order it asks them when none is
 /// chosen; none without a key.
 pub fn modelos(studio: &Studio) -> Vec<String> {
+    if let Some(local) = modelo_local() {
+        return vec![local];
+    }
     cuenta(&studio.prefs).map_or_else(|_| Vec::new(), |(proveedor, _)| modelos_de(&studio.host.dirs, &studio.prefs, proveedor))
+}
+
+/// The model of Ollama the agent talks to, when `ia-local.json` (written
+/// by `scripts/ia-local`) says the agent runs on this computer: as genai
+/// names it, `ollama::qwen3.5:9b`. Ollama must be listening on its
+/// usual address, `127.0.0.1:11434`.
+pub fn modelo_local() -> Option<String> {
+    modelo_local_en(&concat_host::dirs::AppDirs::locate().ok()?.data)
+}
+
+/// [`modelo_local`] with the app's data folder given.
+fn modelo_local_en(datos: &std::path::Path) -> Option<String> {
+    let config = generativo::Config::cargar(&generativo::Config::ruta(datos))
+        .inspect_err(|error| log::warn!("asistente: {error}"))
+        .ok()?;
+    config.modelo_agente()
 }
 
 /// Komunta's Google key, for an outside agent that runs on Gemini.

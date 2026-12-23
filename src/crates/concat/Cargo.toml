@@ -148,6 +148,9 @@ analisis = { path = "../analisis", features = ["describir", "escucha", "vision"]
 # The assistant's conversation and its AI; its tools are concat-mcp's, run
 # on the project on screen.
 asistente = { path = "../asistente", features = ["genai", "acp"] }
+# Video and pictures made by AI: ComfyUI on this computer first, Google's
+# API when the local one cannot - the agent's `generativa` tools.
+generativo = { path = "../generativo" }
 # Animation recipes: the zoom, the animated title, the copy of a clip.
 animacion = { path = "../animacion" }
 concat-export.workspace = true

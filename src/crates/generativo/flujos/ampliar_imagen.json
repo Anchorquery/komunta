@@ -1,0 +1,61 @@
+{
+ "komunta": {
+  "id": "ampliar_imagen",
+  "tipo": "ampliar",
+  "entrada": "imagen",
+  "nombre": "Real-ESRGAN x4 (ampliar imagen)",
+  "vram_gb": 2,
+  "modelos": [
+   "upscale_models/RealESRGAN_x4plus.pth"
+  ],
+  "licencia": "BSD-3-Clause"
+ },
+ "prompt": {
+  "1": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "$IMAGEN"
+   }
+  },
+  "2": {
+   "class_type": "UpscaleModelLoader",
+   "inputs": {
+    "model_name": "RealESRGAN_x4plus.pth"
+   }
+  },
+  "3": {
+   "class_type": "ImageUpscaleWithModel",
+   "inputs": {
+    "upscale_model": [
+     "2",
+     0
+    ],
+    "image": [
+     "1",
+     0
+    ]
+   }
+  },
+  "4": {
+   "class_type": "ImageScaleBy",
+   "inputs": {
+    "image": [
+     "3",
+     0
+    ],
+    "upscale_method": "lanczos",
+    "scale_by": "$ESCALA"
+   }
+  },
+  "5": {
+   "class_type": "SaveImage",
+   "inputs": {
+    "images": [
+     "4",
+     0
+    ],
+    "filename_prefix": "$PREFIJO"
+   }
+  }
+ }
+}
