@@ -142,9 +142,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The slowest target is Intel macOS, whose build alone ran past an hour
     # in v0.2.7-rc.1. The steps that can hang have timeouts of their own,
-    # at most 155 minutes between them on any one target, so a stuck step
+    # at most 190 minutes between them on any one target, so a stuck step
     # is named by its own timeout; this is for a job stuck anywhere else.
-    timeout-minutes: 190
+    timeout-minutes: 230
     env:
       # What whisper's CPU kernels are built for on x86_64, by the matrix's
       # `ggml` row. ggml's own switches default to AVX2 with FMA, F16C and
@@ -553,8 +553,9 @@ jobs:
       # build goes there, and a red run explains itself to anyone.
       - name: Build
         # An Intel Mac runner is the slow one: its release build ran past
-        # sixty minutes in v0.2.7-rc.1.
-        timeout-minutes: ${{ matrix.platform == 'macos' && matrix.arch == 'x86_64' && 100 || 60 }}
+        # sixty minutes in v0.2.7-rc.1. Komunta: the Windows one took 50 to
+        # 57 in 0.2.16 and ran past sixty in 0.2.17.
+        timeout-minutes: ${{ (matrix.platform == 'macos' || matrix.platform == 'windows') && matrix.arch == 'x86_64' && 100 || 60 }}
         shell: bash
         working-directory: src
         run: |
