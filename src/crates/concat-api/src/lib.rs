@@ -879,8 +879,9 @@ impl Api {
         Picture::from_rgba(width, height, &pixels)
     }
 
-    /// The composited RGBA frame at `time`.
-    fn pixels(
+    /// The composited RGBA frame at `time`: its width, its height
+    /// and its pixels.
+    pub fn pixels(
         &mut self,
         path: &str,
         time: f64,

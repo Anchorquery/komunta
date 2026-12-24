@@ -33,6 +33,7 @@ use crate::panes::export::{file_name, timeline_label, unique_path};
 use crate::panes::montaje::{datos_de, env_viejo_de, recipes_folder_de, with_automatic};
 use crate::panes::montaje_analisis;
 use crate::panes::montaje_corrida::Corrida;
+use crate::panes::montaje_textos;
 use crate::prefs::Preferences;
 
 /// How long the drop box waits between looks.
@@ -195,8 +196,11 @@ impl Vigilante {
             log::warn!("buzon: {nombre}: the recipe's frame is not the one asked for");
         }
         self.fase(carpeta, "montando", Map::new());
+        let encargo_trabajo = encargo.trabajo.clone();
         encargo
-            .crear(&proyecto, nombre)
+            .crear(&proyecto, nombre, |nuevo| {
+                montaje_textos::acomodar(&self.dirs, &encargo_trabajo, nuevo, &corrida.parada);
+            })
             .map_err(|error| error.to_string())?;
         self.fase(carpeta, "exportando", campos([("proyecto", json!(proyecto))]));
         let videos = exportar(&self.dirs, &proyecto, &self.buzon.revisar(), nombre)?;

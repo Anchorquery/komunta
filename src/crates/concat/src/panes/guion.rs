@@ -30,7 +30,7 @@ use montaje::{Encargo, Guion, PlanCrudo, Trabajo};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::i18n::{t, tf};
-use crate::panes::Msg;
+use crate::panes::{Msg, montaje_textos};
 use crate::studio::Studio;
 use crate::ui::{
     App, GuionBlockData, GuionChipData, GuionPanel, GuionRowData, GuionWarningData, GuionWordData,
@@ -333,12 +333,9 @@ impl GuionPane {
         }
         self.busy = true;
         self.status = t("guion.applying");
+        let dirs = studio.host.dirs.clone();
         crate::host::spawn_in_project(
-            move || {
-                encargo
-                    .preparar(&proyecto)
-                    .map_err(|error| error.to_string())
-            },
+            move || montaje_textos::preparar(&dirs, &encargo, &proyecto, &Parada::default()),
             |studio, _, _, result| studio.handle(Msg::Guion(GuionMsg::Prepared(result))),
         );
     }
@@ -369,6 +366,7 @@ impl GuionPane {
         let datos = crate::panes::montaje::datos(studio);
         let env_viejo = crate::panes::montaje::env_viejo(studio);
         let ia = studio.prefs.montaje.ia.clone();
+        let dirs = studio.host.dirs.clone();
         crate::host::spawn_in_project(
             move || {
                 let claves = llavero::claves(&LlaveroSistema, &env_viejo);
@@ -377,7 +375,7 @@ impl GuionPane {
                     crate::panes::montaje_plan::corregir(&datos, claves, &encargo, &ia, &parada)?;
                 match repaso {
                     Some(repaso) if repaso.mejor => {
-                        let nuevo = encargo.preparar(&proyecto).map_err(|e| e.to_string())?;
+                        let nuevo = montaje_textos::preparar(&dirs, &encargo, &proyecto, &parada)?;
                         Ok(Corregido::Mejor(nuevo, repaso))
                     }
                     Some(repaso) => Ok(Corregido::SinMejora(repaso)),

@@ -310,11 +310,16 @@ fn video(formato: &Formato, fps: u32) -> VideoSettings {
     }
 }
 
+/// The lowest a line of a pile is centred in a portrait frame.
+const PILA_HASTA: f64 = 0.77;
+
 /// Caption heights as fractions of the frame, for a portrait frame (and
-/// for a landscape or square one), from the engine's `POSICIONES`.
+/// for a landscape or square one), from the engine's `POSICIONES`; but for
+/// the portrait "auto", which is the lower third: the engine's 0.60 was in
+/// the middle of whoever speaks.
 fn posicion(nombre: &str, vertical: bool) -> f64 {
     let (arriba, centro, abajo, auto) = if vertical {
-        (0.20, 0.50, 0.78, 0.60)
+        (0.20, 0.50, 0.78, 0.74)
     } else {
         (0.14, 0.50, 0.86, 0.80)
     };
@@ -324,6 +329,12 @@ fn posicion(nombre: &str, vertical: bool) -> f64 {
         "abajo" => abajo,
         _ => auto,
     }
+}
+
+/// Where a pile of `total` lines is centred, to be at `y` if its lowest
+/// line stays off where the platforms write the name and the description.
+fn centro_de_pila(y: f64, total: usize, alto_linea: f64) -> f64 {
+    y.min(PILA_HASTA - (total as f64 - 1.0) / 2.0 * alto_linea)
 }
 
 /// One frame's timeline.
@@ -562,6 +573,9 @@ fn linea_de_tiempo(
             let mut desplazamiento = j as f64 - (total as f64 - 1.0) / 2.0;
             if sub.apilar_arriba {
                 desplazamiento = -desplazamiento;
+            }
+            if vertical && sub.posicion == "auto" {
+                y = centro_de_pila(y, total, alto_linea);
             }
             y += desplazamiento * alto_linea;
             fin = linea.subtitulos[ultimo].fin;
@@ -1302,6 +1316,15 @@ mod tests {
         assert_eq!(fraccion(30.0), "30/1");
         assert_eq!(fraccion(29.97), "30000/1001");
         assert_eq!(fraccion(25.0), "25/1");
+    }
+
+    #[test]
+    fn portrait_captions_sit_in_the_lower_third_and_a_tall_pile_rises() {
+        assert_eq!(posicion("auto", true), 0.74);
+        assert!(posicion("auto", true) < posicion("abajo", true));
+        assert_eq!(centro_de_pila(0.74, 1, 0.07), 0.74);
+        // The lowest of three lines is where it may be at most.
+        assert!((centro_de_pila(0.74, 3, 0.07) + 0.07 - PILA_HASTA).abs() < 1e-9);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use montaje::llavero::{self, LlaveroSistema};
 use montaje::{Datos, Encargo, Pedido};
 
 use crate::i18n::tf;
-use crate::panes::{montaje_analisis, montaje_descripcion, montaje_mirada, montaje_plan};
+use crate::panes::{montaje_analisis, montaje_descripcion, montaje_mirada, montaje_plan, montaje_textos};
 
 /// Everything a run needs from the app, taken on the UI thread.
 pub(crate) struct Corrida {
@@ -46,9 +46,9 @@ impl Corrida {
     ) -> Result<(Encargo, Project), String> {
         let encargo = self.planificar(pedido, avisar)?;
         listo();
-        let nuevo = encargo
-            .preparar(&self.proyecto)
-            .map_err(|error| error.to_string())?;
+        let nuevo = montaje_textos::preparar(&self.dirs, &encargo, &self.proyecto, &self.parada)?;
+        // Stopped while its captions were being placed.
+        self.seguir()?;
         Ok((encargo, nuevo))
     }
 

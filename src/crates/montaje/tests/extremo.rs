@@ -58,7 +58,7 @@ fn probar(trabajo: &Path, proyecto: &Path, datos: &Path, dorado: &Value, nombre:
         ..Encargo::default()
     };
     let concat = encargo
-        .crear(proyecto, nombre)
+        .crear(proyecto, nombre, |_| {})
         .unwrap_or_else(|e| panic!("{nombre}: crear el proyecto: {e}"));
     let lineas = lineas_de_tiempo(&concat, nombre);
     assert!(lineas > 0, "{nombre}: el proyecto no tiene líneas de tiempo");

@@ -153,10 +153,17 @@ impl Encargo {
         crate::nota_revision(trabajo, &self.receta, self.horizontal())
     }
 
-    /// Lays the job out as a new project in `proyecto` and links it.
-    pub fn crear(&mut self, proyecto: &Path, nombre: &str) -> Result<PathBuf, Error> {
+    /// Lays the job out as a new project in `proyecto` and links it;
+    /// `retocar` has the project before it is saved.
+    pub fn crear(
+        &mut self,
+        proyecto: &Path,
+        nombre: &str,
+        retocar: impl FnOnce(&mut Project),
+    ) -> Result<PathBuf, Error> {
         let opciones = self.opciones(proyecto)?;
-        let (project, settings) = crate::montar(&self.trabajo, nombre, &self.receta, &opciones)?;
+        let (mut project, settings) = crate::montar(&self.trabajo, nombre, &self.receta, &opciones)?;
+        retocar(&mut project);
         let ruta = crate::escribir(proyecto, &settings, &project)?;
         self.version = 1;
         self.guardar(proyecto)?;

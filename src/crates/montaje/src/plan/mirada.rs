@@ -110,8 +110,14 @@ impl Tipo {
         Self::TODOS.iter().find(|(_, tipo, _)| *tipo == self).map_or("", |(.., dicho)| dicho)
     }
 
-    /// It is in the words over the picture: another one there would not
-    /// do away with it.
+    /// Another picture there could do away with it. One with a face under
+    /// the words can: they were put where they cover the least, so in this
+    /// one there was no room.
+    fn es_de_imagen(self) -> bool {
+        self != Tipo::TextoIlegible
+    }
+
+    /// It is in the words over the picture.
     fn es_de_texto(self) -> bool {
         matches!(self, Tipo::TapaCara | Tipo::TextoIlegible)
     }
@@ -245,7 +251,7 @@ fn mirar_con(
         let mut textos = Vec::new();
         for defecto in &defectos {
             let plano = &planos[defecto.plano];
-            let clip = plano.clip.as_deref().filter(|_| defecto.seguro && !defecto.tipo.es_de_texto());
+            let clip = plano.clip.as_deref().filter(|_| defecto.seguro && defecto.tipo.es_de_imagen());
             let Some(clip) = clip else {
                 // One caption over several shots is one thing to see.
                 let sigue = textos.last().is_some_and(|&(antes, tipo): &(usize, Tipo)| {
@@ -483,7 +489,8 @@ fn cambiar(
             recursos[cual] = imagenes::recurso(&eleccion.tramos, n, opcion, sigue);
             Cambio::Por(opcion.clip.clone())
         }
-        _ if tramo.tapar => Cambio::Ninguno,
+        // A good picture is not lost for a caption.
+        _ if tramo.tapar || tipo == Tipo::TapaCara => Cambio::Ninguno,
         _ => {
             recursos.remove(cual);
             Cambio::Quitado
@@ -612,6 +619,18 @@ mod tests {
         assert_eq!(clips, ["pan"]);
         assert_eq!(mirada.cambios.len(), 2);
         assert!(mirada.cambios[1].starts_with("0:02: sin rio"), "{:?}", mirada.cambios);
+        let _ = std::fs::remove_dir_all(&trabajo);
+    }
+
+    #[test]
+    fn a_face_with_no_room_beside_it_gives_way_but_is_not_lost_for_a_caption() {
+        let trabajo = encargo("mirada-cara");
+        let respuestas =
+            [respuesta(&[("R1", "tapa_cara", true)], &TODOS), respuesta(&[("R1", "tapa_cara", true)], &["R1"])];
+        let (mirada, clips) = mirado(&trabajo, &respuestas);
+        assert_eq!(clips, ["rio", "pan"]);
+        assert_eq!(mirada.cambios, ["0:02: agua → rio (un texto tapa la cara)"]);
+        assert_eq!(mirada.pendientes, ["IMPORTANTE: en 0:02 un texto tapa la cara: se ve"]);
         let _ = std::fs::remove_dir_all(&trabajo);
     }
 

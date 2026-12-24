@@ -17,8 +17,7 @@ use montaje::ia::Ia;
 use montaje::plan::{self, Entorno};
 use montaje::{Datos, Encargo};
 
-/// The longest side of a frame looked at: enough to read a caption.
-const LADO: f64 = 640.0;
+use crate::panes::montaje_textos::{self, encajado};
 
 /// Looks at the montage of `encargo`'s plan and changes the shots that
 /// fail. When it cannot, the plan stays as it was with a note that says so.
@@ -66,8 +65,11 @@ fn fotografiar(dirs: &AppDirs, encargo: &Encargo, parada: &Parada, segundos: &[f
     let fotogramas = carpeta(encargo).join("fotogramas");
     std::fs::create_dir_all(&fotogramas).map_err(|error| error.to_string())?;
     let opciones = encargo.opciones(&proyecto).map_err(|error| error.to_string())?;
-    let (project, settings) =
+    let (mut project, settings) =
         montaje::montar(&encargo.trabajo, "mirada", &encargo.receta, &opciones).map_err(|error| error.to_string())?;
+    // Its captions where they will be, for the review not to blame them for
+    // a place they no longer have.
+    montaje_textos::colocar(dirs, &mut project, 1, &carpeta(encargo), parada);
     montaje::escribir(&proyecto, &settings, &project).map_err(|error| error.to_string())?;
 
     let mut api = Api::with_dirs(dirs.clone(), Arc::new(|_| {}));
@@ -88,22 +90,3 @@ fn fotografiar(dirs: &AppDirs, encargo: &Encargo, parada: &Parada, segundos: &[f
     Ok(rutas)
 }
 
-/// A frame of this size within [`LADO`], in even numbers.
-fn encajado(ancho: u32, alto: u32) -> (u32, u32) {
-    let escala = (LADO / f64::from(ancho.max(alto).max(1))).min(1.0);
-    let par = |lado: u32| (((f64::from(lado) * escala / 2.0).round() as u32) * 2).max(2);
-    (par(ancho), par(alto))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::encajado;
-
-    #[test]
-    fn a_frame_is_shrunk_to_be_looked_at_and_never_enlarged() {
-        assert_eq!(encajado(1080, 1920), (360, 640));
-        assert_eq!(encajado(3840, 2160), (640, 360));
-        assert_eq!(encajado(1080, 1080), (640, 640));
-        assert_eq!(encajado(320, 180), (320, 180));
-    }
-}

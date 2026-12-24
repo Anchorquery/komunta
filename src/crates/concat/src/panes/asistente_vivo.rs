@@ -196,15 +196,15 @@ impl Lienzo for Vivo {
             Some(detector) => detector,
             hueco => hueco.insert(Detector::new()?),
         };
-        let (w, h) = (f64::from(ancho), f64::from(alto));
+        // Fractions of the frame already.
         Ok(detector
             .caras(&rgba, ancho as usize, alto as usize)?
             .into_iter()
             .map(|cara| Caja {
-                x: cara.x / w,
-                y: cara.y / h,
-                ancho: cara.ancho / w,
-                alto: cara.alto / h,
+                x: cara.x,
+                y: cara.y,
+                ancho: cara.ancho,
+                alto: cara.alto,
             })
             .collect())
     }
