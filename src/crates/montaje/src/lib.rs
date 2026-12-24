@@ -19,6 +19,7 @@ pub mod descripcion;
 pub mod encargo;
 pub mod entrada;
 pub mod estado;
+pub mod frases;
 pub mod garabatos;
 pub mod guion;
 pub mod ia;

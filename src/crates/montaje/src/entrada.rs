@@ -210,7 +210,7 @@ pub struct Transcripcion {
 }
 
 /// One transcribed word.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Palabra {
     /// Index in the clip.

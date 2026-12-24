@@ -12,12 +12,14 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::anthropic::Anthropic;
-use super::cerebro::{Conector, Fallo, Material, planificar_como};
+use super::cerebro::{Conector, Fallo, Material, Pregunta, planificar_como, preguntar};
 use super::clis::{ClaudeCode, Codex, GeminiCli};
 use super::deepseek::DeepSeek;
 use super::google::Google;
 use super::ollama::Ollama;
 use super::openai::OpenAi;
+use super::voz::{self, Voz};
+use crate::entrada::Analisis;
 
 /// Every `ia.modo`, as the error lists them.
 const MODOS: [&str; 9] = ["manual", "claude_code", "codex", "gemini_cli", "anthropic", "openai", "google", "deepseek", "ollama"];
@@ -102,25 +104,39 @@ impl Cadena {
     /// Asks each planner in turn until one gives a valid plan, which is
     /// written as the job's `ia/plan.json`.
     pub fn plan(&mut self, trabajo: &Path, pedido: &str, hojas: &[PathBuf], material: Material) -> Result<Value, Fallo> {
-        self.plan_como(trabajo, pedido, hojas, material, "")
+        self.plan_como(trabajo, pedido, hojas, material, None, "")
     }
 
-    /// [`Cadena::plan`], the answers labelled `etiqueta` in `ia/`.
+    /// [`Cadena::plan`] over the voice `voz`, when it is settled; the
+    /// answers labelled `etiqueta` in `ia/`.
     pub fn plan_como(
         &mut self,
         trabajo: &Path,
         pedido: &str,
         hojas: &[PathBuf],
         material: Material,
+        voz: Option<&Voz>,
         etiqueta: &str,
     ) -> Result<Value, Fallo> {
+        self.intentar(&|conector| planificar_como(conector, trabajo, pedido, hojas, material, voz, etiqueta))
+    }
+
+    /// Asks each planner in turn for the voice of the montage. No contact
+    /// sheets: what is said is chosen by what is said.
+    pub(super) fn voz(&mut self, trabajo: &Path, pedido: &str, analisis: &Analisis) -> Result<Voz, Fallo> {
+        let pregunta = Pregunta { trabajo, pedido, hojas: &[], etiqueta: "voz_", que: "una voz válida" };
+        self.intentar(&|conector| preguntar(conector, &pregunta, &|respuesta| voz::leer(&respuesta, analisis)))
+    }
+
+    /// Asks each planner in turn until one can.
+    fn intentar<T>(&mut self, pedir: &dyn Fn(&mut dyn Conector) -> Result<T, Fallo>) -> Result<T, Fallo> {
         let mut errores = Vec::new();
         for k in self.orden() {
             let conector = &mut self.conectores[k];
-            match planificar_como(conector.as_mut(), trabajo, pedido, hojas, material, etiqueta) {
-                Ok(plan) => {
+            match pedir(conector.as_mut()) {
+                Ok(respuesta) => {
                     self.activo = Some(k);
-                    return Ok(plan);
+                    return Ok(respuesta);
                 }
                 Err(fallo) => {
                     let motivo: String = fallo.to_string().chars().take(200).collect();

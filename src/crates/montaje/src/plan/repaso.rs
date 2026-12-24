@@ -5,7 +5,9 @@
 //!
 //! The planner gets the whole prompt again with its plan and the list:
 //! a command-line AI keeps no conversation, and the same request works
-//! for an API, after a restart or from the script pane's button.
+//! for an API, after a restart or from the script pane's button. What is
+//! said stays as it was chosen ([`super::voz`]), unless the plan had no
+//! voice of its own.
 
 use std::path::Path;
 
@@ -13,7 +15,7 @@ use serde_json::Value;
 
 use super::cadena::Cadena;
 use super::cerebro::{Fallo, Material};
-use super::{Encargo, aviso, hojas, leer_json, pedido};
+use super::{Encargo, Voz, aviso, hojas, leer_json, pedido};
 use crate::avance::Avance;
 
 /// What the check says of the job's plan: its score (lower is better,
@@ -60,10 +62,14 @@ pub fn repasar(
     let hojas = hojas(trabajo)?;
     let ruta_plan = trabajo.join("ia").join("plan.json");
     let previo = std::fs::read_to_string(&ruta_plan)?;
-    let base = pedido::construir(trabajo, &inventario, &analisis, &hojas, encargo.plantilla, encargo.reglas);
+    let mut base = pedido::construir(trabajo, &inventario, &analisis, &hojas, encargo.plantilla, encargo.reglas);
+    let voz = serde_json::from_str(&previo).ok().and_then(|plan| Voz::de_plan(trabajo, &plan));
+    if let Some(voz) = &voz {
+        base = format!("{base}\n\n{}", voz.seccion());
+    }
     let pregunta = pedido_repaso(&base, &previo, &antes.mensaje);
     let material = Material { analisis: &analisis, inventario: &inventario };
-    if let Err(fallo) = cadena.plan_como(trabajo, &pregunta, &hojas, material, "repaso_") {
+    if let Err(fallo) = cadena.plan_como(trabajo, &pregunta, &hojas, material, voz.as_ref(), "repaso_") {
         std::fs::write(&ruta_plan, &previo)?;
         return Err(fallo);
     }

@@ -12,11 +12,12 @@ use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 
 use super::validar::validar;
+use super::voz::Voz;
 
 /// How many times a broken plan goes back to be corrected.
 const MAX_CORRECCIONES: usize = 1;
 const CORRECCION: &str =
-    "El plan tiene estos errores; devuelve solo el JSON completo corregido, sin texto alrededor:\n- ";
+    "Tu respuesta tiene estos errores; devuelve solo el JSON completo corregido, sin texto alrededor:\n- ";
 
 /// Why a planner gave no plan.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,69 +93,77 @@ pub fn planificar(
     hojas: &[PathBuf],
     material: Material,
 ) -> Result<Value, Fallo> {
-    planificar_como(conector, trabajo, pedido, hojas, material, "")
+    planificar_como(conector, trabajo, pedido, hojas, material, None, "")
 }
 
 /// [`planificar`], its answers kept as `respuesta_<nombre>_<etiqueta><n>.md`
-/// (the second pass's beside the first plan's).
+/// (the second pass's beside the first plan's), over the voice `voz` when
+/// it is settled: what is said is that, whatever the planner copies.
 pub fn planificar_como(
     conector: &mut dyn Conector,
     trabajo: &Path,
     pedido: &str,
     hojas: &[PathBuf],
     material: Material,
+    voz: Option<&Voz>,
     etiqueta: &str,
 ) -> Result<Value, Fallo> {
-    let texto = conector.primera(trabajo, pedido, hojas)?;
-    let (plan, errores) = con_correccion(conector, trabajo, texto, etiqueta, material)?;
-    match plan {
-        Some(plan) if errores.is_empty() => {
-            escribir_plan(trabajo, &plan)?;
-            Ok(plan)
+    let pregunta = Pregunta { trabajo, pedido, hojas, etiqueta, que: "un plan válido" };
+    let plan = preguntar(conector, &pregunta, &|mut plan| {
+        if let Some(voz) = voz {
+            voz.imponer(&mut plan).map_err(|error| vec![error])?;
         }
-        _ => Err(Fallo::Otro(format!(
-            "{}: no devolvió un plan válido:\n- {}",
-            conector.nombre(),
-            errores.join("\n- ")
-        ))),
-    }
+        let errores = validar(&plan, material.analisis, material.inventario);
+        if errores.is_empty() { Ok(plan) } else { Err(errores) }
+    })?;
+    escribir_plan(trabajo, &plan)?;
+    Ok(plan)
 }
 
-/// Reads and checks the plan in `texto`; when it is broken, asks once
-/// more. Every answer is kept as `ia/respuesta_<nombre>_<etiqueta><n>.md`.
-fn con_correccion(
+/// One thing asked of a planner.
+pub(super) struct Pregunta<'a> {
+    /// The job's folder.
+    pub trabajo: &'a Path,
+    /// The prompt.
+    pub pedido: &'a str,
+    /// The contact sheets to look at; none when words are enough.
+    pub hojas: &'a [PathBuf],
+    /// What its answers are filed under, `respuesta_<nombre>_<etiqueta><n>.md`.
+    pub etiqueta: &'a str,
+    /// What it is, for the failure: "un plan válido".
+    pub que: &'a str,
+}
+
+/// Asks `conector` and reads the answer with `leer`; when that finds it
+/// wrong, asks once more with what is wrong. Every answer is kept in `ia/`.
+pub(super) fn preguntar<T>(
     conector: &mut dyn Conector,
-    trabajo: &Path,
-    mut texto: String,
-    etiqueta: &str,
-    material: Material,
-) -> Result<(Option<Value>, Vec<String>), Fallo> {
+    pregunta: &Pregunta,
+    leer: &dyn Fn(Value) -> Result<T, Vec<String>>,
+) -> Result<T, Fallo> {
+    let Pregunta { trabajo, etiqueta, .. } = *pregunta;
+    let mut texto = conector.primera(trabajo, pregunta.pedido, pregunta.hojas)?;
     let ia = trabajo.join("ia");
     let mut intento = 0;
     let resultado = loop {
         let respuesta = ia.join(format!("respuesta_{}_{etiqueta}{intento}.md", conector.nombre()));
         std::fs::write(respuesta, &texto)?;
-        let (plan, errores) = leer(&texto, material);
-        if errores.is_empty() || intento == MAX_CORRECCIONES {
-            break (plan, errores);
+        let leida = leer_json(&texto)
+            .map_err(|error| vec![format!("La respuesta no es JSON válido: {error}")])
+            .and_then(leer);
+        match leida {
+            Err(errores) if intento < MAX_CORRECCIONES => {
+                intento += 1;
+                texto = conector.corregir(trabajo, &format!("{CORRECCION}{}", errores.join("\n- ")))?;
+            }
+            otra => break otra,
         }
-        intento += 1;
-        texto = conector.corregir(trabajo, &format!("{CORRECCION}{}", errores.join("\n- ")))?;
     };
     let uso = serde_json::to_string_pretty(conector.uso()).unwrap_or_default();
     std::fs::write(ia.join(format!("uso_{}.json", conector.nombre())), uso)?;
-    Ok(resultado)
-}
-
-/// The plan in an answer and what is wrong with it.
-fn leer(texto: &str, material: Material) -> (Option<Value>, Vec<String>) {
-    match leer_json(texto) {
-        Ok(plan) => {
-            let errores = validar(&plan, material.analisis, material.inventario);
-            (Some(plan), errores)
-        }
-        Err(error) => (None, vec![format!("La respuesta no es JSON válido: {error}")]),
-    }
+    resultado.map_err(|errores| {
+        Fallo::Otro(format!("{}: no devolvió {}:\n- {}", conector.nombre(), pregunta.que, errores.join("\n- ")))
+    })
 }
 
 /// Writes `plan` as the job's `ia/plan.json`, indented as the engine does.

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use analisis::descripcion::Descripcion;
 use serde_json::Value;
 
+use super::voz;
+use crate::entrada::Analisis;
 use crate::python::{lleno, numero, texto};
 
 /// What the planner is told before the material; `{plantilla}` and
@@ -128,6 +130,17 @@ pub fn construir(
     }
     partes.push(hojas_de_contacto(trabajo, hojas));
     partes.join("\n\n")
+}
+
+/// What the AI is asked to choose the voice with ([`voz::pedido`]): the same
+/// documents, descriptions and rules, and `dichos`, the analysis with its
+/// words. None when nobody speaks.
+pub(super) fn de_la_voz(inventario: &Value, analisis: &Value, dichos: &Analisis, reglas: &str) -> Option<String> {
+    let documentos: Vec<String> = lista(&inventario["documentos"]).map(documento).collect();
+    let caras = lista(&analisis["clips"])
+        .filter_map(|clip| Some((texto(&clip["id"]), clip["cara_cerca"].as_bool()?)))
+        .collect();
+    voz::pedido(&documentos, &descripciones(analisis), dichos, &caras, reglas)
 }
 
 const CABECERA_CON_VOZ: &str = "## Clips con voz (transcripción; * = coletilla)\n\

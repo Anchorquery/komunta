@@ -18,18 +18,22 @@ use super::cerebro::{Conector, Fallo};
 use super::proceso::{Salida, cola, correr, ejecutable, orden};
 
 /// What the planner is told to do, `{archivo}` being the prompt's file.
-const ORDEN: &str = "Eres el cerebro de un motor de montaje de vídeo. Lee {archivo} (instrucciones y datos) y mira TODAS \
-     las imágenes de hojas/ (hojas de contacto de los clips). Responde ÚNICAMENTE con el JSON del plan de \
-     montaje, sin texto antes ni después.";
+const ORDEN: &str = "Eres el cerebro de un motor de montaje de vídeo. Lee {archivo} (instrucciones y datos){mira}. \
+     Responde ÚNICAMENTE con el JSON que pide, sin texto antes ni después.";
+/// What `{mira}` says when there are contact sheets to look at.
+const MIRA: &str = " y mira TODAS las imágenes de hojas/ (hojas de contacto de los clips)";
 const ORDEN_CORRECCION: &str = "Lee ia/correccion.md (errores de tu plan anterior, que está en ia/respuesta_previa.md) y \
      responde ÚNICAMENTE con el JSON completo corregido.";
-const ARCHIVO_PEDIDO: &str = "ia/pedido.md";
+/// Where a program that reads its prompt from the job finds it. Not
+/// `ia/pedido.md`, which is the plan's: the voice and the second pass ask
+/// for something else.
+const ARCHIVO_PEDIDO: &str = "ia/pedido_actual.md";
 /// The same for Codex, which gets it all on its standard input: its
 /// sandbox on Windows will not let it run the command that reads a file
 /// of the job (November 2026).
 const ORDEN_CODEX: &str = "Eres el cerebro de un motor de montaje de vídeo. Debajo van las instrucciones y los datos; \
-     las hojas de contacto de los clips van adjuntas como imágenes. No hace falta leer ningún archivo. Responde \
-     ÚNICAMENTE con el JSON del plan de montaje, sin texto antes ni después.";
+     las hojas de contacto de los clips, si las hay, van adjuntas como imágenes. No hace falta leer ningún archivo. \
+     Responde ÚNICAMENTE con el JSON que piden, sin texto antes ni después.";
 const ORDEN_CODEX_CORRECCION: &str = "Tu plan anterior tenía errores. Debajo van las instrucciones y los datos de \
      antes, tu plan y los errores. No hace falta leer ningún archivo. Responde ÚNICAMENTE con el JSON completo \
      corregido.";
@@ -116,6 +120,13 @@ impl Comun {
     }
 }
 
+/// Leaves `pedido` where the program reads it, and returns what to tell it.
+fn encargar(trabajo: &Path, pedido: &str, hojas: &[PathBuf]) -> std::io::Result<String> {
+    std::fs::write(trabajo.join(ARCHIVO_PEDIDO), pedido)?;
+    let mira = if hojas.is_empty() { "" } else { MIRA };
+    Ok(ORDEN.replace("{archivo}", ARCHIVO_PEDIDO).replace("{mira}", mira))
+}
+
 /// Where Codex writes its last message: a file of its own in the system's
 /// temporary folder. Codex 0.171 will not write it inside the folder it
 /// works in under its read-only sandbox - it says the path "contains a
@@ -184,8 +195,8 @@ impl Conector for ClaudeCode {
         self.comun.nombre
     }
 
-    fn primera(&mut self, trabajo: &Path, _: &str, _: &[PathBuf]) -> Result<String, Fallo> {
-        self.llamar(trabajo, &ORDEN.replace("{archivo}", ARCHIVO_PEDIDO), None)
+    fn primera(&mut self, trabajo: &Path, pedido: &str, hojas: &[PathBuf]) -> Result<String, Fallo> {
+        self.llamar(trabajo, &encargar(trabajo, pedido, hojas)?, None)
     }
 
     fn corregir(&mut self, trabajo: &Path, mensaje: &str) -> Result<String, Fallo> {
@@ -483,13 +494,14 @@ impl Conector for GeminiCli {
         self.comun.nombre
     }
 
-    fn primera(&mut self, trabajo: &Path, _: &str, hojas: &[PathBuf]) -> Result<String, Fallo> {
+    fn primera(&mut self, trabajo: &Path, pedido: &str, hojas: &[PathBuf]) -> Result<String, Fallo> {
+        let orden = encargar(trabajo, pedido, hojas)?;
         let relativas = hojas.iter().map(|h| {
             let relativa = h.strip_prefix(trabajo).unwrap_or(h);
             relativa.to_string_lossy().replace('\\', "/")
         });
         let adjuntos: Vec<String> = std::iter::once(ARCHIVO_PEDIDO.to_owned()).chain(relativas).collect();
-        self.llamar(trabajo, &ORDEN.replace("{archivo}", ARCHIVO_PEDIDO), &adjuntos)
+        self.llamar(trabajo, &orden, &adjuntos)
     }
 
     fn corregir(&mut self, trabajo: &Path, mensaje: &str) -> Result<String, Fallo> {
@@ -547,6 +559,19 @@ mod tests {
             assert!(correccion.contains(parte), "{parte} is not in the correction");
         }
         assert!(!correccion.contains("ia/correccion.md"));
+    }
+
+    #[test]
+    fn a_program_that_reads_its_prompt_finds_the_one_it_is_asked_now() {
+        let trabajo = std::env::temp_dir().join(format!("komunta-encargar-{}", std::process::id()));
+        std::fs::create_dir_all(trabajo.join("ia")).unwrap();
+        std::fs::write(trabajo.join("ia/pedido.md"), "EL DEL PLAN").unwrap();
+        let orden = encargar(&trabajo, "LO QUE HAY QUE CORREGIR", &[]).unwrap();
+        assert!(orden.contains(ARCHIVO_PEDIDO) && !orden.contains("hojas/"), "{orden}");
+        assert_eq!(std::fs::read_to_string(trabajo.join(ARCHIVO_PEDIDO)).unwrap(), "LO QUE HAY QUE CORREGIR");
+        assert_eq!(std::fs::read_to_string(trabajo.join("ia/pedido.md")).unwrap(), "EL DEL PLAN");
+        assert!(encargar(&trabajo, "p", &[PathBuf::from("h.jpg")]).unwrap().contains("hojas/"));
+        let _ = std::fs::remove_dir_all(&trabajo);
     }
 
     #[test]
