@@ -6,6 +6,7 @@
 //! rotation a stream carries.
 
 use std::ffi::CStr;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Once;
 
@@ -217,6 +218,86 @@ pub(crate) fn rotation(stream: &ffmpeg::format::stream::Stream<'_>) -> i64 {
     degrees.map_or(0, |angle| (angle.round() as i64).rem_euclid(360))
 }
 
+/// The rotation the picture in `path` is shown with: the stream's own, or
+/// for a photo the one its EXIF asks for.
+///
+/// Phones store a portrait photo sideways too, and the note saying so is in
+/// the JPEG's EXIF block. FFmpeg hands that over with the decoded frame and
+/// not with the stream, too late for the size the probe reports, so it is
+/// read from the file.
+pub(crate) fn rotation_in(path: &Path, stream: &ffmpeg::format::stream::Stream<'_>) -> i64 {
+    match rotation(stream) {
+        0 if stream.parameters().id() == ffmpeg::codec::Id::MJPEG => photo_rotation(path),
+        degrees => degrees,
+    }
+}
+
+/// The degrees clockwise the EXIF of the JPEG at `path` asks for; 0 when it
+/// is not a JPEG or says nothing.
+fn photo_rotation(path: &Path) -> i64 {
+    // A segment is at most 64 KiB, and the EXIF one comes first or right
+    // after a small JFIF one.
+    let mut head = Vec::new();
+    let read =
+        std::fs::File::open(path).and_then(|file| file.take(2 * 64 * 1024).read_to_end(&mut head));
+    if read.is_err() {
+        return 0;
+    }
+    match exif_orientation(&head) {
+        // The mirrored ones (4, 5, 7) are turned and left mirrored: no
+        // camera writes them.
+        Some(3 | 4) => 180,
+        Some(6 | 7) => 90,
+        Some(5 | 8) => 270,
+        _ => 0,
+    }
+}
+
+/// The EXIF orientation, 1 to 8, in the first bytes of a JPEG.
+fn exif_orientation(jpeg: &[u8]) -> Option<u16> {
+    let mut rest = jpeg.strip_prefix(&[0xFF, 0xD8])?;
+    // The segments before the picture: a marker and a length that counts
+    // itself.
+    let tiff = loop {
+        let &[0xFF, marker, high, low, ..] = rest else {
+            return None;
+        };
+        if marker == 0xDA {
+            return None;
+        }
+        let end = 2 + usize::from(u16::from_be_bytes([high, low]));
+        let body = rest.get(4..end)?;
+        match body.strip_prefix(b"Exif\0\0") {
+            Some(tiff) if marker == 0xE1 => break tiff,
+            _ => rest = &rest[end..],
+        }
+    };
+    let little = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let short = |at: usize| {
+        let bytes = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let bytes = tiff.get(4..8)?.try_into().ok()?;
+    let table = if little {
+        u32::from_le_bytes(bytes)
+    } else {
+        u32::from_be_bytes(bytes)
+    } as usize;
+    // Twelve bytes an entry: tag, type, count and, for a short, the value.
+    (0..usize::from(short(table)?))
+        .map(|entry| table + 2 + 12 * entry)
+        .find(|&entry| short(entry) == Some(0x0112))
+        .and_then(|entry| short(entry + 8))
+}
+
 /// The filters that turn a decoded frame the way its rotation asks - the
 /// same three shapes ffmpeg's autorotate inserts - or nothing at all.
 pub(crate) fn rotation_filters(degrees: i64) -> Option<&'static str> {
@@ -235,6 +316,49 @@ pub(crate) fn displayed(width: u32, height: u32, degrees: i64) -> (u32, u32) {
         (height, width)
     } else {
         (width, height)
+    }
+}
+
+/// JPEGs with an EXIF block, for the tests.
+#[cfg(test)]
+pub(crate) mod photo {
+    /// `jpeg` with an EXIF block asking for `orientation`.
+    pub(crate) fn with_exif(
+        jpeg: &[u8],
+        order: &[u8; 2],
+        little: bool,
+        orientation: u16,
+    ) -> Vec<u8> {
+        let short = |value: u16| {
+            if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        let long = |value: u32| {
+            if little {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        let mut body = b"Exif\0\0".to_vec();
+        body.extend_from_slice(order);
+        body.extend_from_slice(&short(42));
+        body.extend_from_slice(&long(8));
+        body.extend_from_slice(&short(1));
+        body.extend_from_slice(&short(0x0112));
+        body.extend_from_slice(&short(3));
+        body.extend_from_slice(&long(1));
+        body.extend_from_slice(&short(orientation));
+        body.extend_from_slice(&[0; 6]);
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&jpeg[2..]);
+        out
     }
 }
 
@@ -262,6 +386,36 @@ mod tests {
         assert_eq!(rotation_filters(90), Some("transpose=clock"));
         assert_eq!(rotation_filters(180), Some("hflip,vflip"));
         assert_eq!(rotation_filters(270), Some("transpose=cclock"));
+    }
+
+    #[test]
+    fn a_photo_says_which_way_up_it_is_in_its_exif() {
+        for (little, order) in [(true, b"II"), (false, b"MM")] {
+            for orientation in 1..=8u16 {
+                let jpeg = crate::ffi::photo::with_exif(
+                    &[0xFF, 0xD8, 0xFF, 0xDA],
+                    order,
+                    little,
+                    orientation,
+                );
+                assert_eq!(exif_orientation(&jpeg), Some(orientation), "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_or_missing_exif_says_nothing() {
+        let whole = crate::ffi::photo::with_exif(&[0xFF, 0xD8, 0xFF, 0xDA], b"II", true, 6);
+        // Cut anywhere before the value: nothing, and no panic.
+        for cut in 0..whole.len() - 6 {
+            assert_eq!(exif_orientation(&whole[..cut]), None, "cut at {cut}");
+        }
+        assert_eq!(exif_orientation(b"\x89PNG\r\n"), None);
+        assert_eq!(exif_orientation(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2]), None);
+        assert_eq!(
+            exif_orientation(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF]),
+            None
+        );
     }
 
     #[test]

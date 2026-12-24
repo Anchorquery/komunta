@@ -653,7 +653,7 @@ impl Decoder {
         let stream_index = stream.index();
         let time_base = stream.time_base();
         let start = ffi::start_of(&stream);
-        let rotation = ffi::rotation(&stream);
+        let rotation = ffi::rotation_in(path, &stream);
         let coded = {
             let parameters = stream.parameters();
             (parameters.width(), parameters.height())

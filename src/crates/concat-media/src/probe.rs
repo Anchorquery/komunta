@@ -169,7 +169,7 @@ fn video_stream(stream: &ffmpeg::format::stream::Stream<'_>, path: &Path) -> Res
             detail: "video stream has no usable size".to_owned(),
         });
     }
-    let (width, height) = ffi::displayed(width, height, ffi::rotation(stream));
+    let (width, height) = ffi::displayed(width, height, ffi::rotation_in(path, stream));
 
     let frame_rate = pick_rate(rational(stream.avg_frame_rate()), rational(stream.rate()))
         .ok_or_else(|| Error::Probe {

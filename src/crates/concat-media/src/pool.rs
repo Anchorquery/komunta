@@ -1672,4 +1672,41 @@ pub(crate) mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+
+    /// A phone's portrait photo: stored sideways, with an EXIF note asking
+    /// for a quarter turn. The probe gives its size as shown and the pool
+    /// gives the picture the right way up.
+    #[test]
+    fn a_sideways_photo_is_shown_the_way_its_exif_asks() {
+        // Red on the left half; a quarter turn clockwise puts it on top.
+        let mut frame = Frame::black(64, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                let at = (y * 64 + x) * 4;
+                frame.pixels_mut()[at..at + 4].copy_from_slice(&[220, 30, 30, 255]);
+            }
+        }
+        let jpeg = crate::encode::jpeg(&frame, 2).expect("the linked FFmpeg encodes jpeg");
+        let path = std::env::temp_dir().join("concat-pool-sideways.jpg");
+        std::fs::write(&path, crate::ffi::photo::with_exif(&jpeg, b"MM", false, 6))
+            .expect("writes the photo");
+
+        let video = crate::probe(&path)
+            .expect("probes")
+            .video
+            .expect("a picture");
+        assert_eq!((video.width, video.height), (32, 64));
+
+        let got = ReaderPool::new(1, 4)
+            .frame(
+                &FrameRequest::new(&path, FrameRate::THIRTY.time_of_frame(0), 32, 64)
+                    .as_still(true),
+            )
+            .expect("decodes");
+        let red = |x, y| got.pixel(x, y).expect("in bounds")[0];
+        assert!(red(8, 12) > 150 && red(24, 12) > 150, "the top is red");
+        assert!(red(8, 52) < 80 && red(24, 52) < 80, "the bottom is not");
+
+        let _ = std::fs::remove_file(&path);
+    }
 }
