@@ -56,6 +56,8 @@ export struct MontajeData {
     /// 0 a shot of another shape is fitted whole over a blur of itself,
     /// 1 it is cut to fill the frame.
     framing: int,
+    /// 0 each caption whole, 1 word by word as it is said.
+    words: int,
     /// 0 as the kind has it, 1 from the script, 2 from the voice, 3 key
     /// phrases, 4 none.
     captions: int,
@@ -610,6 +612,21 @@ export component MontajeDialog inherits Modal {
                     current: root.data.captions;
                     narrow: root.narrow;
                     changed(index) => { root.choice-changed("captions", index); }
+                }
+            }
+
+            // Without captions there is nothing to bring up.
+            if root.data.captions != 4: FormRow {
+                label: I18n.upper("montaje.aparicion");
+                stacked: root.narrow;
+
+                ChipRow {
+                    options: [
+                        { label: I18n.t("montaje.aparicionLinea"), ratio: 0 },
+                        { label: I18n.t("montaje.aparicionPalabra"), ratio: 0 },
+                    ];
+                    current: root.data.words;
+                    changed(index) => { root.choice-changed("words", index); }
                 }
             }
 

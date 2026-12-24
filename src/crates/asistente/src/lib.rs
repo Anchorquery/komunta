@@ -10,7 +10,8 @@
 //! way the harness keeps the agent's plan ([`plan`]), offers its tools by
 //! family ([`catalogo`]), gets every step ready ([`paso`]), guards against
 //! loops and runaway turns ([`guardia`]) and asks the [`Persona`] before
-//! anything that cannot be undone in place. The window supplies the
+//! anything that cannot be undone in place. What was said is kept with
+//! the project ([`guardado`]). The window supplies the
 //! executor - the editor's own tools, run on the project on screen - the
 //! person, and a provider made from the AI settings: [`gemini`] for
 //! Gemini, `generico` (feature `genai`) for every other AI. Or the pane
@@ -25,6 +26,7 @@ pub mod externo;
 pub mod gemini;
 #[cfg(feature = "genai")]
 pub mod generico;
+pub mod guardado;
 pub mod guardia;
 pub mod herramienta;
 pub mod paso;

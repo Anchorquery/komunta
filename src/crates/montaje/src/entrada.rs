@@ -93,6 +93,10 @@ pub struct Subtitulo {
     /// "ia" when the AI wrote the line itself rather than take it from
     /// the captions document.
     pub origen: Option<String>,
+    /// Its words come up one by one as they are said, rather than the line
+    /// whole; the recipe sets it, not the plan.
+    #[serde(skip)]
+    pub palabra_a_palabra: bool,
 }
 
 impl Subtitulo {
@@ -123,6 +127,9 @@ pub struct Recurso {
     pub dur: Option<f64>,
     /// Where in the source it starts.
     pub desde_seg: Option<f64>,
+    /// What is said there and what the picture shows of it, in the AI's
+    /// words: why it covers the speaker.
+    pub motivo: Option<String>,
     /// Look over the picture: "bn" is black and white.
     pub efecto: Option<String>,
     /// Hand-drawn mark over it ("circulo", "corazon", "subrayado").
@@ -170,6 +177,28 @@ pub struct ClipAnalisis {
     /// Where the voice detector hears speech, `[start, end]` in seconds:
     /// it knows better than the transcription where a last word ends.
     pub voz: Option<Vec<[f64; 2]>>,
+    /// How loud its voice is, when it was measured.
+    pub nivel: Option<Nivel>,
+    /// What the AI that watched it says it is good for.
+    #[serde(rename = "descripcion", deserialize_with = "uso_descrito")]
+    pub uso: Option<String>,
+}
+
+/// The "uso" of a description - toma_a_camara, recurso or no_usar - none
+/// when nobody described it.
+fn uso_descrito<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    let descripcion = serde_json::Value::deserialize(de)?;
+    Ok(descripcion["uso"].as_str().map(str::to_owned))
+}
+
+/// How loud a take's voice is.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Nivel {
+    /// Integrated loudness, in LUFS.
+    pub lufs: f64,
+    /// The highest peak, in dBFS.
+    pub pico_db: f64,
 }
 
 /// A clip's speech.
@@ -213,6 +242,9 @@ pub struct ImagenAnalisis {
     pub id: String,
     /// Faces as `[x, y, w, h]` fractions of the picture.
     pub caras: Vec<[f64; 4]>,
+    /// What the AI that saw it says it is good for.
+    #[serde(rename = "descripcion", deserialize_with = "uso_descrito")]
+    pub uso: Option<String>,
 }
 
 /// What the analysis learned about an audio file.

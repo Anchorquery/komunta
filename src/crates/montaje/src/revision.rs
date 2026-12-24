@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::entrada::{Palabra, Plan, Trabajo};
-use crate::linea::Linea;
+use crate::linea::{Linea, a_media_frase};
 
 /// Longest stretch of someone talking to camera without B-roll.
 pub const MAX_PERSONA_SIN_RECURSO: f64 = 6.0;
@@ -42,6 +42,14 @@ pub enum Tipo {
     VozSinSubtitulo,
     /// The same B-roll more than once.
     RecursoRepetido,
+    /// A take that starts or ends in the middle of a sentence.
+    FraseCortada,
+    /// What a caption says, written again as a title or a highlight.
+    TextoRepetido,
+    /// B-roll the description rules out: unusable, or someone else talking.
+    RecursoImpropio,
+    /// B-roll with no reason to be where it is.
+    RecursoSinMotivo,
     /// A file of the material that could not be used.
     Descartado,
     /// Something the AI noted in its plan for a person to check.
@@ -83,7 +91,10 @@ impl Aviso {
 /// Every warning for the plan of `trabajo`, laid out as `linea`.
 pub fn revisar(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
     let mut avisos = Vec::new();
-    avisos.extend(sin_recurso(trabajo, linea));
+    avisos.extend(frases_cortadas(trabajo));
+    avisos.extend(textos_repetidos(trabajo));
+    avisos.extend(recursos_fuera_de_lugar(trabajo));
+    avisos.extend(sin_recurso(linea));
     avisos.extend(voz_en_off_sin_imagen(trabajo, linea));
     avisos.extend(subtitulos(linea));
     avisos.extend(voz_sin_subtitulo(trabajo, linea));
@@ -109,21 +120,178 @@ pub fn mensaje_correccion(avisos: &[Aviso]) -> String {
     )
 }
 
-fn sin_recurso(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
+/// Takes cut in the middle of a sentence, at either end. A word the
+/// analysis marks as a filler can go; so can the join of two takes that
+/// follow on in the same clip.
+fn frases_cortadas(trabajo: &Trabajo) -> Vec<Aviso> {
+    let tomas = &trabajo.plan.tomas;
+    let mut avisos = Vec::new();
+    for (k, toma) in tomas.iter().enumerate() {
+        let (Some(desde), Some(hasta)) = (toma.desde, toma.hasta) else {
+            continue;
+        };
+        let palabras = palabras(trabajo, &toma.clip);
+        let voz = trabajo
+            .analisis
+            .clips
+            .iter()
+            .find(|c| c.id == toma.clip)
+            .and_then(|c| c.voz.as_deref())
+            .unwrap_or_default();
+        // Whether the sentence goes on from word `i` to the next.
+        let sigue = |i: usize| {
+            palabras
+                .get(i)
+                .zip(palabras.get(i + 1))
+                .is_some_and(|(a, b)| a_media_frase(a, b, voz))
+        };
+        let sobra = |i: usize| palabras.get(i).is_some_and(|p| p.coletilla);
+        let sigue_en = |otra: Option<&crate::entrada::Toma>, vecina: usize| {
+            otra.is_some_and(|o| o.clip == toma.clip && (o.desde == Some(vecina) || o.hasta == Some(vecina)))
+        };
+        let dicho = |a: usize, b: usize| {
+            let texto: Vec<&str> = palabras.iter().take(b + 1).skip(a).map(|p| p.txt.trim()).collect();
+            texto.join(" ")
+        };
+        if let Some(antes) = desde.checked_sub(1)
+            && sigue(antes)
+            && !sobra(antes)
+            && !sigue_en(k.checked_sub(1).and_then(|n| tomas.get(n)), antes)
+        {
+            let inicio = (0..antes).rev().find(|i| !sigue(*i)).map_or(0, |i| i + 1);
+            avisos.push(Aviso::nuevo(
+                Tipo::FraseCortada,
+                format!("La toma {k} ({}) empieza a mitad de frase: falta «{}».", toma.clip, dicho(inicio, antes)),
+                Some(format!(
+                    "La toma {k} ({}) empieza a mitad de frase: antes dice «{}». Empiézala en la palabra \
+                     {inicio}, o al principio de la frase siguiente, y ajusta sus subtítulos.",
+                    toma.clip,
+                    dicho(inicio, antes)
+                )),
+                PESO_FRASE,
+            ));
+        }
+        let despues = hasta + 1;
+        if sigue(hasta) && !sobra(despues) && !sigue_en(tomas.get(k + 1), despues) {
+            let fin = (despues..palabras.len()).find(|i| !sigue(*i)).unwrap_or(despues);
+            avisos.push(Aviso::nuevo(
+                Tipo::FraseCortada,
+                format!("La toma {k} ({}) acaba a mitad de frase: falta «{}».", toma.clip, dicho(despues, fin)),
+                Some(format!(
+                    "La toma {k} ({}) acaba a mitad de frase: sigue «{}». Acábala en la palabra {fin}, o al \
+                     final de la frase anterior, y ajusta sus subtítulos.",
+                    toma.clip,
+                    dicho(despues, fin)
+                )),
+                PESO_FRASE,
+            ));
+        }
+    }
+    avisos
+}
+
+/// A sentence cut short is the worst the check finds.
+const PESO_FRASE: f64 = 3.0;
+
+/// Captions over the same words of a take, one saying what the other
+/// already says.
+fn textos_repetidos(trabajo: &Trabajo) -> Vec<Aviso> {
+    let escrito = |s: &crate::entrada::Subtitulo| -> Vec<String> {
+        s.texto
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|p| !p.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let subtitulos = &trabajo.plan.subtitulos;
+    let mut avisos = Vec::new();
+    for (n, a) in subtitulos.iter().enumerate() {
+        let (Some(a0), Some(a1), corto) = (a.desde, a.hasta, escrito(a)) else {
+            continue;
+        };
+        let otra = subtitulos.iter().enumerate().find(|(m, b)| {
+            let largo = escrito(b);
+            *m != n
+                && b.toma == a.toma
+                && b.desde.is_some_and(|b0| b0 <= a1)
+                && b.hasta.is_some_and(|b1| a0 <= b1)
+                && !corto.is_empty()
+                && (corto.len() < largo.len() || (corto.len() == largo.len() && *m < n))
+                && largo.windows(corto.len()).any(|v| v == corto)
+        });
+        if let Some((m, _)) = otra {
+            avisos.push(Aviso::nuevo(
+                Tipo::TextoRepetido,
+                format!("«{}» sale dos veces: es parte del subtítulo {m}.", a.texto),
+                Some(format!(
+                    "El subtítulo {n} («{}») repite lo que ya dice el {m}: quítalo y corrige los índices \
+                     \"subtitulo\" de los recursos.",
+                    a.texto
+                )),
+                2.0,
+            ));
+        }
+    }
+    avisos
+}
+
+/// B-roll that should not be there: marked as unusable, someone else
+/// talking to camera, or placed with no word on why.
+fn recursos_fuera_de_lugar(trabajo: &Trabajo) -> Vec<Aviso> {
+    let analisis = &trabajo.analisis;
+    let mut avisos = Vec::new();
+    for (n, r) in trabajo.plan.recursos.iter().enumerate() {
+        let uso = analisis
+            .clips
+            .iter()
+            .find(|c| c.id == r.clip)
+            .and_then(|c| c.uso.as_deref())
+            .or_else(|| analisis.imagenes.iter().find(|i| i.id == r.clip).and_then(|i| i.uso.as_deref()));
+        let pega = match uso {
+            Some("no_usar") => Some("está marcado como no usable"),
+            Some("toma_a_camara") => Some("es una persona hablando a cámara"),
+            _ => None,
+        };
+        if let Some(pega) = pega {
+            avisos.push(Aviso::nuevo(
+                Tipo::RecursoImpropio,
+                format!("El recurso {} {pega}.", r.clip),
+                Some(format!(
+                    "El recurso {n} ({}) {pega}: cámbialo por uno que enseñe lo que se dice ahí o quítalo.",
+                    r.clip
+                )),
+                3.0,
+            ));
+        } else if r.motivo.as_deref().is_none_or(|m| m.trim().chars().count() < MOTIVO_MIN) {
+            avisos.push(Aviso::nuevo(
+                Tipo::RecursoSinMotivo,
+                format!("El recurso {} no dice por qué va ahí.", r.clip),
+                Some(format!(
+                    "El recurso {n} ({}) no tiene \"motivo\": di qué se dice ahí y qué se ve en él. Si no \
+                     enseña lo que se dice, quítalo.",
+                    r.clip
+                )),
+                1.0,
+            ));
+        }
+    }
+    avisos
+}
+
+/// The fewest letters that say anything as a reason.
+const MOTIVO_MIN: usize = 8;
+
+/// For the team only: asked to fill these stretches, the AI covers the
+/// speaker with whatever is left.
+fn sin_recurso(linea: &Linea) -> Vec<Aviso> {
     tramos_sin_recurso(linea)
         .into_iter()
         .map(|(a, b)| {
-            let d = b - a;
             Aviso::nuevo(
                 Tipo::SinRecurso,
-                format!("Persona hablando {d:.1} s seguidos sin recurso ({a:.1}–{b:.1} s)."),
-                Some(format!(
-                    "Entre {a:.1} y {b:.1} s se ve a la persona hablando {d:.1} s seguidos (máximo \
-                     ~6 s). Añade 1 o 2 recursos que ilustren lo que se dice ahí, anclados con \
-                     toma/palabra: {}.",
-                    palabras_en_tramo(trabajo, linea, a, b)
-                )),
-                d / 3.0,
+                format!("Persona hablando {:.1} s seguidos sin recurso ({a:.1}–{b:.1} s).", b - a),
+                None,
+                0.0,
             )
         })
         .collect()
@@ -154,11 +322,12 @@ fn voz_en_off_sin_imagen(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
 /// Captions too short or too long to read, by the time their words are
 /// on screen (an emphasised one shows them after its flash). Piled ones
 /// stay on screen to the end of their group, so their own length says
-/// nothing. They are named by their index in the plan.
+/// nothing, and neither does that of one shown word by word. They are
+/// named by their index in the plan.
 fn subtitulos(linea: &Linea) -> Vec<Aviso> {
     let mut avisos = Vec::new();
     for s in &linea.subtitulos {
-        if s.apilar.is_some() {
+        if s.apilar.is_some() || !s.palabras.is_empty() {
             continue;
         }
         let (n, d, texto) = (s.indice, s.visible(), &s.texto);
@@ -457,7 +626,7 @@ mod tests {
     use crate::entrada::{
         Analisis, ClipAnalisis, Descartado, Inventario, Plan, Toma, Transcripcion,
     };
-    use crate::linea::{RecursoLinea, Sub, Trozo};
+    use crate::linea::{PalabraSub, RecursoLinea, Sub, Trozo};
 
     fn trozo(t: f64, dur: f64) -> Trozo {
         Trozo {
@@ -500,6 +669,7 @@ mod tests {
             apilar: None,
             apilar_arriba: false,
             destello: None,
+            palabras: Vec::new(),
         }
     }
 
@@ -581,15 +751,103 @@ mod tests {
     }
 
     #[test]
-    fn a_long_stretch_asks_for_broll_where_it_is() {
+    fn a_long_stretch_is_told_but_not_filled_for_its_own_sake() {
         let t = trabajo();
         let l = linea(vec![trozo(0.0, 20.0)], vec![recurso("a", 0.0, 13.0)]);
         let avisos = revisar(&t, &l);
         assert_eq!(avisos.len(), 1);
         assert_eq!(avisos[0].tipo, Tipo::SinRecurso);
         assert_eq!(avisos[0].texto, "Persona hablando 7.0 s seguidos sin recurso (13.0–20.0 s).");
-        assert!(avisos[0].instruccion.as_deref().unwrap().contains("palabras 13–19"));
-        assert_eq!(avisos[0].peso, 2.33);
+        assert!(!avisos[0].corregible());
+        assert_eq!(puntuacion(&avisos), 0.0);
+    }
+
+    #[test]
+    fn a_take_cut_in_the_middle_of_a_sentence_is_told_with_what_is_missing() {
+        let mut t = trabajo();
+        let palabras = &mut t.analisis.clips[0].transcripcion.as_mut().unwrap().palabras;
+        for (i, p) in palabras.iter_mut().enumerate() {
+            p.fin = p.ini + 1.0;
+            if i % 5 == 4 {
+                p.txt.push('.');
+            }
+        }
+        let cortes = |t: &Trabajo| -> Vec<String> { frases_cortadas(t).into_iter().map(|a| a.texto).collect() };
+        t.plan.tomas[0].desde = Some(5);
+        t.plan.tomas[0].hasta = Some(9);
+        assert!(cortes(&t).is_empty());
+        t.plan.tomas[0].desde = Some(7);
+        t.plan.tomas[0].hasta = Some(12);
+        assert_eq!(
+            cortes(&t),
+            [
+                "La toma 0 (habla) empieza a mitad de frase: falta «w5 w6».",
+                "La toma 0 (habla) acaba a mitad de frase: falta «w13 w14.».",
+            ]
+        );
+        let instruccion = frases_cortadas(&t)[1].instruccion.clone().unwrap();
+        assert!(instruccion.contains("Acábala en la palabra 14"), "{instruccion}");
+        // Two takes that follow on, a filler, or a pause the detector hears.
+        let mut otra = t.plan.tomas[0].clone();
+        (otra.desde, otra.hasta) = (Some(13), Some(14));
+        t.plan.tomas.push(otra);
+        t.analisis.clips[0].transcripcion.as_mut().unwrap().palabras[6].coletilla = true;
+        assert!(cortes(&t).is_empty(), "{:?}", cortes(&t));
+        t.plan.tomas.truncate(1);
+        t.analisis.clips[0].voz = Some(vec![[0.0, 12.5], [13.0, 20.0]]);
+        assert!(cortes(&t).is_empty(), "{:?}", cortes(&t));
+    }
+
+    #[test]
+    fn a_highlight_that_repeats_its_caption_is_told_once() {
+        use crate::entrada::Subtitulo;
+        let mut t = trabajo();
+        let linea = |texto: &str, desde, hasta| Subtitulo {
+            texto: texto.into(),
+            desde: Some(desde),
+            hasta: Some(hasta),
+            ..Subtitulo::default()
+        };
+        t.plan.subtitulos = vec![linea("¿Qué futuro queremos?", 0, 3), linea("FUTURO", 1, 1), linea("Otro futuro", 6, 8)];
+        let avisos = textos_repetidos(&t);
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos[0].texto.starts_with("«FUTURO» sale dos veces"));
+        t.plan.subtitulos = vec![linea("Hola", 0, 1), linea("hola", 0, 1)];
+        assert_eq!(textos_repetidos(&t).len(), 1);
+    }
+
+    #[test]
+    fn broll_needs_a_reason_and_a_clip_meant_for_it() {
+        use crate::entrada::Recurso;
+        let mut t = trabajo();
+        for (id, uso) in [("plaza", "recurso"), ("alcalde", "toma_a_camara"), ("movido", "no_usar")] {
+            t.analisis.clips.push(ClipAnalisis {
+                id: id.into(),
+                uso: Some(uso.into()),
+                ..ClipAnalisis::default()
+            });
+        }
+        let r = |clip: &str, motivo: &str| Recurso {
+            clip: clip.into(),
+            motivo: Some(motivo.into()),
+            ..Recurso::default()
+        };
+        let razon = "dice «la plaza» y se ve la plaza";
+        t.plan.recursos = vec![r("plaza", razon), r("plaza", " "), r("alcalde", razon), r("movido", razon)];
+        let tipos: Vec<Tipo> = recursos_fuera_de_lugar(&t).iter().map(|a| a.tipo).collect();
+        assert_eq!(tipos, [Tipo::RecursoSinMotivo, Tipo::RecursoImpropio, Tipo::RecursoImpropio]);
+    }
+
+    #[test]
+    fn the_use_is_read_from_a_description_or_the_lack_of_one() {
+        let analisis: Analisis = serde_json::from_str(
+            r#"{"clips": [{"id": "a", "descripcion": {"uso": "no_usar", "momentos": []}}, {"id": "b", "descripcion": null}, {"id": "c"}],
+                "imagenes": [{"id": "d", "descripcion": {"uso": "recurso"}}]}"#,
+        )
+        .unwrap();
+        let usos: Vec<Option<&str>> = analisis.clips.iter().map(|c| c.uso.as_deref()).collect();
+        assert_eq!(usos, [Some("no_usar"), None, None]);
+        assert_eq!(analisis.imagenes[0].uso.as_deref(), Some("recurso"));
     }
 
     #[test]
@@ -600,6 +858,18 @@ mod tests {
         l.subtitulos = vec![sub("hola", 0.0, 0.5), sub("bien", 1.0, 3.0), sub("largo", 4.0, 10.0), apilado];
         let tipos: Vec<Tipo> = revisar(&trabajo(), &l).iter().map(|a| a.tipo).collect();
         assert_eq!(tipos, vec![Tipo::SubtituloCorto, Tipo::SubtituloLargo]);
+    }
+
+    #[test]
+    fn a_caption_shown_word_by_word_is_not_too_long() {
+        let mut l = linea(vec![trozo(0.0, 20.0)], vec![recurso("a", 0.0, 20.0)]);
+        let mut largo = sub("uno dos", 4.0, 10.0);
+        largo.palabras = vec![
+            PalabraSub { texto: "uno".into(), ini: 4.0 },
+            PalabraSub { texto: "dos".into(), ini: 7.0 },
+        ];
+        l.subtitulos = vec![largo];
+        assert!(revisar(&trabajo(), &l).is_empty());
     }
 
     #[test]

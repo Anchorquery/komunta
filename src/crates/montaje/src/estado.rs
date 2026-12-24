@@ -1,12 +1,21 @@
 //! A job's `estado.json`: where it stands ("analizando", "planificando",
-//! "esperando_plan"...) and what was chosen for it - template, brand kit,
-//! planner - as the engine's `pipeline.py` keeps it. Written whole into a
-//! temporary file and moved into place, so no one reads half of it.
+//! "esperando_plan", "esperando_cuota"...) and what was chosen for it -
+//! template, brand kit, planner - as the engine's `pipeline.py` keeps it.
+//! Written whole into a temporary file and moved into place, so no one reads
+//! half of it.
 
 use std::io;
 use std::path::Path;
 
+use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde_json::{Map, Value, json};
+
+/// The state of what waits for Gemini's quota: a job with no plan, or the
+/// drop box folder that asked for it. Its "reanudar" says until when.
+pub const ESPERANDO_CUOTA: &str = "esperando_cuota";
+
+/// When a quota comes back.
+pub type Renovacion = DateTime<FixedOffset>;
 
 /// The job's state; `{"estado": "nuevo"}` when it has none yet.
 pub fn leer(trabajo: &Path) -> Map<String, Value> {
@@ -41,6 +50,23 @@ pub fn anotar(trabajo: &Path, extra: Map<String, Value>) -> io::Result<()> {
     guardar(trabajo, &estado, extra)
 }
 
+/// Sets the job to wait for the quota until `reanudar`, with the fields of
+/// `extra`.
+pub fn esperar_cuota(trabajo: &Path, reanudar: Renovacion, mut extra: Map<String, Value>) -> io::Result<()> {
+    extra.insert("reanudar".into(), json!(reanudar.to_rfc3339_opts(SecondsFormat::Secs, false)));
+    guardar(trabajo, ESPERANDO_CUOTA, extra)
+}
+
+/// Until when the job waits for the quota; None when that is not what it
+/// waits for, or its date cannot be read.
+pub fn cuota_hasta(trabajo: &Path) -> Option<Renovacion> {
+    let datos = leer(trabajo);
+    if datos.get("estado")?.as_str()? != ESPERANDO_CUOTA {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(datos.get("reanudar")?.as_str()?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +87,21 @@ mod tests {
         assert_eq!((estado["estado"].as_str(), estado["marca"].as_str()), (Some("planificando"), Some("andoain")));
         assert_eq!(estado["cerebro_usado"], "google");
         assert!(!trabajo.join("estado.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&trabajo);
+    }
+
+    #[test]
+    fn the_quota_is_waited_for_only_while_that_is_the_state() {
+        let trabajo = std::env::temp_dir().join(format!("komunta-estado-cuota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&trabajo);
+        assert_eq!(cuota_hasta(&trabajo), None);
+        let renovacion = DateTime::parse_from_rfc3339("2026-12-24T09:05:00+01:00").unwrap();
+        esperar_cuota(&trabajo, renovacion, Map::new()).unwrap();
+        assert_eq!(leer(&trabajo)["estado"], ESPERANDO_CUOTA);
+        assert_eq!(cuota_hasta(&trabajo), Some(renovacion));
+        // The date stays in the file, but it is not waited for any more.
+        guardar(&trabajo, "planificando", Map::new()).unwrap();
+        assert_eq!(cuota_hasta(&trabajo), None);
         let _ = std::fs::remove_dir_all(&trabajo);
     }
 }

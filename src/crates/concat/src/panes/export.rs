@@ -14,6 +14,7 @@
 //! fields.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use concat_host::export::{self, ExportSpec};
 use concat_media::ColorRange;
@@ -73,6 +74,60 @@ pub enum ExportMsg {
     Published(Result<String, String>),
 }
 
+/// An export asked for from outside the sheet: Komunta's agent's. What it
+/// does not say is as the sheet has it, and it goes the sheet's way, so
+/// the sheet shows it and can cancel it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Order {
+    /// The file's name, with or without its `.mp4`.
+    pub name: Option<String>,
+    /// The folder it goes in.
+    pub folder: Option<String>,
+    /// Every timeline of the montage, one file each, or the open one.
+    pub all: bool,
+    /// The captions beside each file as a .srt.
+    pub srt: bool,
+}
+
+/// How an [`Order`] ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    /// The files written: all of them, or those before it fell short.
+    pub files: Vec<String>,
+    /// Why it fell short, if it did.
+    pub failure: Option<Failure>,
+}
+
+/// Why an [`Order`] did not write everything it was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// It was cancelled, from the sheet or by whoever asked.
+    Cancelled,
+    /// It failed, and why.
+    Failed(String),
+}
+
+/// The order under way, and the sheet's form as it was before it.
+struct Asked {
+    id: u64,
+    report: Sender<Outcome>,
+    /// The name and the folder the order put in the form: one the person
+    /// has changed since is left as they have it.
+    name: String,
+    folder: String,
+    before: Form,
+}
+
+/// The part of the sheet's form an order fills in.
+struct Form {
+    name: String,
+    folder: String,
+    resolution: usize,
+    rate: usize,
+    all: bool,
+    srt: bool,
+}
+
 /// The export sheet's state.
 pub struct ExportPane {
     pub open: bool,
@@ -111,6 +166,12 @@ pub struct ExportPane {
     done: Vec<String>,
     /// How many files the run writes; 0 when one file is written.
     batch_total: usize,
+    /// The export under way was asked for from outside the sheet.
+    asked: Option<Asked>,
+    /// Orders taken, for the number of the next.
+    orders: u64,
+    /// The file is written and the phone is still moving it.
+    publishing: bool,
 }
 
 impl Default for ExportPane {
@@ -145,6 +206,9 @@ impl Default for ExportPane {
             restore: None,
             done: Vec::new(),
             batch_total: 0,
+            asked: None,
+            orders: 0,
+            publishing: false,
         }
     }
 }
@@ -155,7 +219,15 @@ impl ExportPane {
     /// `self`, and while this runs the studio's copy of it is a blank the
     /// pane must not read.
     pub fn update(&mut self, msg: ExportMsg, studio: &mut Studio) {
+        self.take(msg, studio);
+        self.settle();
+    }
+
+    fn take(&mut self, msg: ExportMsg, studio: &mut Studio) {
         match msg {
+            // An export under way - one the agent asked for, with the sheet
+            // closed - is what the sheet opens on, with its Cancel.
+            ExportMsg::Open if self.phase == ExportPhase::Running => self.open = true,
             ExportMsg::Open => {
                 self.open = true;
                 self.phase = ExportPhase::Idle;
@@ -214,6 +286,13 @@ impl ExportPane {
                     studio.notify(&i18n::tf("export.couldNotShowFile", &[&error]), true);
                 }
             }
+            // The slot is taken: refused here, so the export under way is
+            // not marked failed by one that never began.
+            ExportMsg::Start | ExportMsg::Overwrite
+                if self.phase == ExportPhase::Running || self.asked.is_some() =>
+            {
+                studio.notify(&t("export.alreadyRunning"), true);
+            }
             ExportMsg::Start => self.start(studio),
             ExportMsg::Overwrite => self.begin(studio, true),
             ExportMsg::Cancel => {
@@ -233,6 +312,9 @@ impl ExportPane {
                     } else {
                         stage
                     };
+                    if self.asked.is_some() {
+                        studio.asistente.avance(&self.stage, self.progress);
+                    }
                 }
             }
             ExportMsg::Finished(Ok(written)) if self.batch_total > 0 => {
@@ -261,15 +343,18 @@ impl ExportPane {
                         studio.handle(Msg::Export(ExportMsg::Published(result)));
                     });
                 });
+                self.publishing = handed;
                 if !handed {
                     studio.notify(&t("export.exportFinished"), false);
                 }
             }
             ExportMsg::Published(Ok(path)) => {
+                self.publishing = false;
                 self.written = path;
                 studio.notify(&t("export.exportFinished"), false);
             }
             ExportMsg::Published(Err(error)) => {
+                self.publishing = false;
                 let folder = platform::published_folder().unwrap_or_default();
                 studio.notify(&tf("export.couldNotPublish", &[&folder, &error]), true);
             }
@@ -284,6 +369,125 @@ impl ExportPane {
                 studio.notify(&tf("export.exportFailed", &[&error]), true);
             }
         }
+    }
+
+    /// The files `order` would write were it started now, or why it could
+    /// not be. Nothing is started, and no name in it is taken: neither a
+    /// file's nor, when one goes beside it, a .srt's.
+    pub(crate) fn planned(&self, studio: &Studio, order: &Order) -> Result<Vec<PathBuf>, String> {
+        if studio.session.is_none() {
+            return Err(t("asistente.noProject"));
+        }
+        let busy = self.phase == ExportPhase::Running || self.publishing || self.asked.is_some();
+        if busy || studio.host.exporter.is_busy() {
+            return Err(t("export.alreadyRunning"));
+        }
+        let (name, folder) = self.place(order)?;
+        let folder = Path::new(&folder);
+        let timelines = if order.all { formats(studio) } else { Vec::new() };
+        if timelines.len() < 2 {
+            if studio.timeline().clips.is_empty() {
+                return Err(t("export.nothingTimelineExport"));
+            }
+            return Ok(vec![free_path(folder, &name, order.srt, &[])]);
+        }
+        let mut files: Vec<PathBuf> = Vec::new();
+        for timeline in &studio.project().timelines {
+            if timelines.contains(&timeline.id) {
+                let name = batch_name(&name, &timeline.name);
+                files.push(free_path(folder, &name, order.srt, &files));
+            }
+        }
+        Ok(files)
+    }
+
+    /// The name and the folder of `order`: its own, or the sheet's.
+    fn place(&self, order: &Order) -> Result<(String, String), String> {
+        let typed = order.name.as_deref().map_or(self.name.as_str(), without_extension);
+        let name = file_name(typed).ok_or_else(|| t("export.nameNeedsToBeAFileName"))?;
+        Ok((name, order.folder.clone().unwrap_or_else(|| self.folder.clone())))
+    }
+
+    /// Starts `order` as the sheet's button would, with the sheet's codec
+    /// and bitrate, at the timeline's own size and rate; its number, to
+    /// tell it from another, and where its outcome will come.
+    pub(crate) fn request(
+        &mut self,
+        studio: &mut Studio,
+        order: &Order,
+    ) -> Result<(u64, Receiver<Outcome>), String> {
+        self.planned(studio, order)?;
+        let (name, folder) = self.place(order)?;
+        let (report, outcome) = mpsc::channel();
+        let before = Form {
+            name: std::mem::replace(&mut self.name, name.clone()),
+            folder: std::mem::replace(&mut self.folder, folder.clone()),
+            resolution: std::mem::replace(&mut self.resolution, Self::own_rung(studio)),
+            rate: std::mem::take(&mut self.rate),
+            all: std::mem::replace(&mut self.all, order.all),
+            srt: std::mem::replace(&mut self.srt, order.srt),
+        };
+        self.orders += 1;
+        self.asked = Some(Asked {
+            id: self.orders,
+            report,
+            name,
+            folder,
+            before,
+        });
+        self.phase = ExportPhase::Idle;
+        self.message.clear();
+        self.written.clear();
+        self.begin(studio, false);
+        // One that could not begin has its outcome already.
+        self.settle();
+        Ok((self.orders, outcome))
+    }
+
+    /// Whether the export under way was asked for from outside the sheet.
+    pub(crate) fn has_order(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Whether the export under way is the order numbered `id`.
+    pub(crate) fn is_asked(&self, id: u64) -> bool {
+        self.asked.as_ref().is_some_and(|asked| asked.id == id)
+    }
+
+    /// Once the order under way is over, tells whoever asked how it ended
+    /// and gives the person their form back.
+    fn settle(&mut self) {
+        if self.phase == ExportPhase::Running || self.publishing {
+            return;
+        }
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        if self.name == asked.name {
+            self.name = asked.before.name;
+        }
+        if self.folder == asked.folder {
+            self.folder = asked.before.folder;
+        }
+        self.resolution = asked.before.resolution;
+        self.rate = asked.before.rate;
+        self.all = asked.before.all;
+        self.srt = asked.before.srt;
+        let mut files = self.done.clone();
+        if files.is_empty() && !self.written.is_empty() {
+            files.push(self.written.clone());
+        }
+        // The file is what tells, not the phase: the sheet may have been
+        // opened afresh while the phone moved it.
+        let failure = if !self.written.is_empty() {
+            None
+        } else if self.phase == ExportPhase::Failed {
+            Some(Failure::Failed(self.message.clone()))
+        } else {
+            Some(Failure::Cancelled)
+        };
+        // Whoever asked may have gone meanwhile.
+        let _ = asked.report.send(Outcome { files, failure });
     }
 
     /// The resolution ladder for this project: the standard short sides,
@@ -486,9 +690,8 @@ impl ExportPane {
         studio.apply(Command::SelectTimeline { timeline_id: id });
         self.resolution = Self::own_rung(studio);
         let base = file_name(&self.name).unwrap_or_else(|| "Komunta".to_owned());
-        let formato = timeline_label(&studio.timeline().name);
-        let name = file_name(&format!("{base} {formato}")).unwrap_or(base);
-        let output = unique_path(Path::new(&self.folder), &format!("{name}.mp4"));
+        let name = batch_name(&base, &studio.timeline().name);
+        let output = free_path(Path::new(&self.folder), &name, self.srt, &[]);
         self.render(studio, output.to_string_lossy().into_owned());
     }
 
@@ -529,6 +732,7 @@ impl ExportPane {
         if studio.session.is_none() {
             return;
         }
+        self.done.clear();
         let timelines = self.batch(studio);
         if !timelines.is_empty() {
             self.begin_batch(studio, timelines);
@@ -547,7 +751,14 @@ impl ExportPane {
             self.message = t("export.nameNeedsToBeAFileName");
             return;
         };
-        let output = format!("{}/{name}.mp4", self.folder.trim_end_matches('/'));
+        let output = if self.asked.is_some() {
+            // Nobody is at the sheet to be asked about replacing a file:
+            // an order never writes over one.
+            let free = free_path(Path::new(&self.folder), &name, self.srt, &[]);
+            free.to_string_lossy().into_owned()
+        } else {
+            format!("{}/{name}.mp4", self.folder.trim_end_matches('/'))
+        };
         // A file already there is replaced once the person has said so:
         // the confirmation sheet asks, and its answer comes back as
         // `Overwrite`. Nothing is written until then; the engine renders
@@ -851,8 +1062,13 @@ pub(crate) fn timeline_label(name: &str) -> String {
 
 /// `name` in `dir`, or the first "name (2)", "name (3)" no file has.
 pub(crate) fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    first_free(dir, name, |path| !path.exists())
+}
+
+/// `name` in `dir`, or the first "name (2)", "name (3)" that is `free`.
+fn first_free(dir: &Path, name: &str, free: impl Fn(&Path) -> bool) -> PathBuf {
     let first = dir.join(name);
-    if !first.exists() {
+    if free(&first) {
         return first;
     }
     let (stem, ext) = match name.rfind('.') {
@@ -861,8 +1077,34 @@ pub(crate) fn unique_path(dir: &Path, name: &str) -> PathBuf {
     };
     (2..)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|path| !path.exists())
+        .find(|path| free(path))
         .unwrap_or(first)
+}
+
+/// A run's file for the timeline named `timeline`, without its extension.
+fn batch_name(base: &str, timeline: &str) -> String {
+    let formato = timeline_label(timeline);
+    file_name(&format!("{base} {formato}")).unwrap_or_else(|| base.to_owned())
+}
+
+/// `name`.mp4 in `dir`, or the first "name (2)", "name (3)" that is no
+/// file's and is not in `taken`; with `srt`, none whose .srt is there
+/// either, since one will be written beside it.
+fn free_path(dir: &Path, name: &str, srt: bool, taken: &[PathBuf]) -> PathBuf {
+    first_free(dir, &format!("{name}.mp4"), |path| {
+        !path.exists()
+            && !taken.iter().any(|other| other == path)
+            && !(srt && path.with_extension("srt").exists())
+    })
+}
+
+/// `name` without the `.mp4` it may have been given with.
+fn without_extension(name: &str) -> &str {
+    let name = name.trim();
+    match name.len().checked_sub(4).and_then(|at| name.split_at_checked(at)) {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case(".mp4") => stem,
+        _ => name,
+    }
 }
 
 /// The typed name as the file's, or `None` for one that cannot be: empty
@@ -913,6 +1155,68 @@ mod tests {
         ] {
             assert_eq!(file_name(bad), None, "{bad:?}");
         }
+    }
+
+    /// A scratch folder of its own, gone when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("komunta-export-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_free_path_skips_files_their_captions_and_names_taken() {
+        let scratch = Scratch::new("free");
+        let dir = scratch.0.as_path();
+        assert_eq!(free_path(dir, "cut.final", false, &[]), dir.join("cut.final.mp4"));
+        std::fs::write(dir.join("cut.final.mp4"), b"").unwrap();
+        std::fs::write(dir.join("cut.final (2).srt"), b"").unwrap();
+        assert_eq!(free_path(dir, "cut.final", false, &[]), dir.join("cut.final (2).mp4"));
+        let third = dir.join("cut.final (3).mp4");
+        assert_eq!(free_path(dir, "cut.final", true, &[]), third);
+        let fourth = dir.join("cut.final (4).mp4");
+        assert_eq!(free_path(dir, "cut.final", true, &[third]), fourth);
+    }
+
+    #[test]
+    fn a_name_given_with_its_extension_loses_it_once() {
+        assert_eq!(without_extension(" boda.MP4 "), "boda");
+        assert_eq!(without_extension("boda.mp4.mp4"), "boda.mp4");
+        assert_eq!(without_extension("ñañ"), "ñañ");
+        assert_eq!(without_extension("mp4"), "mp4");
+    }
+
+    #[test]
+    fn an_order_takes_from_the_sheet_what_it_does_not_say() {
+        let pane = ExportPane {
+            name: "Boda".into(),
+            folder: "/videos".into(),
+            ..ExportPane::default()
+        };
+        let as_the_sheet = pane.place(&Order::default());
+        assert_eq!(as_the_sheet, Ok(("Boda".to_owned(), "/videos".to_owned())));
+        let order = Order {
+            name: Some("Corto.mp4".into()),
+            folder: Some("/otra".into()),
+            ..Order::default()
+        };
+        assert_eq!(pane.place(&order), Ok(("Corto".to_owned(), "/otra".to_owned())));
+        let path = Order {
+            name: Some("../fuera".into()),
+            ..Order::default()
+        };
+        assert!(pane.place(&path).is_err());
     }
 
     /// The timeline's rate leads the list and is not offered twice; the

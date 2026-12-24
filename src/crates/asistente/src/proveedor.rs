@@ -24,7 +24,19 @@ pub struct Pedido<'a> {
     pub herramientas: &'a [Herramienta],
     /// Which tools may be called this step.
     pub modo: Modo,
+    /// Whether the person has pressed Stop: a provider looks at it while it
+    /// waits, and gives up at once with an error nobody is shown.
+    pub parar: &'a dyn Fn() -> bool,
+    /// Tells the person what the wait is for: a model that failed, say, and
+    /// the one asked instead.
+    pub avisar: &'a dyn Fn(Evento),
 }
+
+/// How often a provider waiting for an answer looks at [`Pedido::parar`].
+pub(crate) const VISTAZO: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a provider told to stop fails with.
+pub(crate) const PARADO: &str = "parado por la persona";
 
 /// Which declared tools the AI may call at a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +124,8 @@ pub trait Ejecutor {
 pub enum Evento {
     /// The AI is being asked.
     Pensando,
+    /// The model asked before did not answer, and this one is asked now.
+    OtroModelo(String),
     /// A tool is about to run.
     Herramienta(String),
     /// The AI said this, before or between its tools.

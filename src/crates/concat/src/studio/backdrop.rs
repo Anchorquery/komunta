@@ -37,13 +37,14 @@ impl Studio {
     }
 
     /// The selected clip, when it is one a background is drawn behind: a
-    /// video or a still on the timeline's lowest picture lane.
+    /// video or a still on the timeline's lowest picture lane, or one above
+    /// it that has its own, which can then be changed or taken off.
     fn backdrop_clip(&self) -> Option<&Clip> {
         let id = self.sole_selection()?;
         let timeline = self.timeline();
         let clip = timeline.clip(&id)?;
-        (clip.kind.is_visual() && timeline.background_lane() == Some(clip.track_id.as_str()))
-            .then_some(clip)
+        let main = timeline.background_lane() == Some(clip.track_id.as_str());
+        (clip.kind.is_visual() && (main || clip.background.is_some())).then_some(clip)
     }
 
     /// A background as the panels show it; None is a clip following the

@@ -7,12 +7,14 @@
 //! Primero en local: elige el flujo (el que pida el pedido, el preferido de
 //! `ia-local.json` o el mejor que quepa en la tarjeta y tenga sus
 //! modelos), calcula tamaño y fotogramas, sube las entradas, encola, espera
-//! y baja. Si ComfyUI no está (y no se puede arrancar) o no tiene ningún
-//! flujo de ese tipo con sus modelos, y hay respaldo, va a Google.
+//! y baja. A Google solo va lo que se pide con [`Motor::Google`]: cuesta
+//! dinero, así que lo local que falla lo dice y no se cambia de vía solo.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -21,15 +23,18 @@ use crate::comfy::{Comfy, Sistema};
 use crate::config::Config;
 use crate::flujo::{Entrada, Flujo, Tipo};
 use crate::respaldo;
+use crate::tramos::{self, Medida};
 
-/// Lo más que se espera a ComfyUI en un trabajo.
-const LIMITE: Duration = Duration::from_secs(45 * 60);
+/// Lo más que se espera a ComfyUI en un trabajo: un vídeo de 5 s tarda unos
+/// 40 minutos en una tarjeta de 12 GB.
+const LIMITE: Duration = Duration::from_secs(90 * 60);
 
 /// Cada cuánto se le pregunta cómo va.
 const CADA: Duration = Duration::from_secs(2);
 
-/// Lo que se espera a que ComfyUI arranque.
-const ARRANQUE: Duration = Duration::from_secs(120);
+/// Lo más que se espera a que ComfyUI arranque mientras su proceso siga
+/// vivo: la primera vez, desde un disco mecánico, son varios minutos.
+const ARRANQUE: Duration = Duration::from_secs(10 * 60);
 
 /// Lo que se le dice a Wan que no haga si el pedido no dice nada.
 const NEGATIVO: &str = "blurry, low quality, worst quality, jpeg artifacts, distorted, deformed, extra fingers, \
@@ -115,6 +120,8 @@ pub enum Pedido {
         archivo: PathBuf,
         /// Cuántas veces: 2 o 4.
         factor: f64,
+        /// Cómo es, si es un vídeo: uno largo va por tramos.
+        medida: Option<Medida>,
     },
     /// Un vídeo con más fotogramas (más fluido o a cámara lenta).
     Interpolar {
@@ -173,13 +180,34 @@ pub struct Hecho {
     pub semilla: Option<u64>,
 }
 
+/// Quién se quiere que lo haga.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motor {
+    /// ComfyUI, en este ordenador.
+    #[default]
+    Local,
+    /// La API de Google, que cobra.
+    Google,
+}
+
+/// Por dónde va un pedido, para contarlo mientras se espera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fase {
+    /// ComfyUI está arrancando.
+    Arrancando,
+    /// Trabajando.
+    Generando,
+    /// Bajando lo que salió.
+    Trayendo,
+}
+
 /// Por dónde va a ir un pedido.
 #[derive(Debug)]
 pub enum Via<'a> {
     /// En local, con este flujo.
     Local(&'a Flujo),
-    /// Por la API, por este motivo.
-    Api(String),
+    /// Por la API.
+    Api,
 }
 
 /// El generador: la configuración, los flujos y la clave de Google.
@@ -188,6 +216,8 @@ pub struct Generador {
     flujos: Vec<Flujo>,
     comfy: Comfy,
     clave_google: Option<String>,
+    /// Los modelos que ComfyUI dijo tener, por carpeta.
+    vistos: RefCell<BTreeMap<String, Vec<String>>>,
 }
 
 impl Generador {
@@ -200,6 +230,7 @@ impl Generador {
             flujos,
             comfy,
             clave_google,
+            vistos: RefCell::default(),
         }
     }
 
@@ -217,12 +248,11 @@ impl Generador {
     /// tarjeta, cada flujo con lo que le falta, Ollama y el respaldo.
     pub fn estado(&self) -> Value {
         let sistema = self.comfy.sistema();
-        let modelos = self.config.modelos();
         let flujos: Vec<Value> = self
             .flujos
             .iter()
             .map(|flujo| {
-                let faltan = modelos.as_deref().map(|carpeta| flujo.faltan(carpeta));
+                let faltan = self.faltan(flujo);
                 json!({
                     "id": flujo.meta.id,
                     "nombre": flujo.meta.nombre,
@@ -253,58 +283,88 @@ impl Generador {
         })
     }
 
-    /// Por dónde irá `pedido`: en local con qué flujo, o por la API y por
-    /// qué. Error si no puede ir por ninguna. Arranca ComfyUI si hace
-    /// falta y se sabe cómo.
-    pub fn via(&self, pedido: &Pedido) -> Result<Via<'_>, String> {
+    /// Los modelos que le faltan a `flujo`: mirando la carpeta de ComfyUI
+    /// si se sabe cuál es, o preguntándoselo. Ninguno si no se puede saber.
+    pub fn faltan(&self, flujo: &Flujo) -> Option<Vec<String>> {
+        if let Some(carpeta) = self.config.modelos() {
+            return Some(flujo.faltan(&carpeta));
+        }
+        let mut faltan = Vec::new();
+        for modelo in &flujo.meta.modelos {
+            let (carpeta, archivo) = modelo.split_once('/')?;
+            if !self.vistos.borrow().contains_key(carpeta) {
+                let hay = self.comfy.modelos(carpeta).ok()?;
+                self.vistos.borrow_mut().insert(carpeta.to_owned(), hay);
+            }
+            if !self.vistos.borrow()[carpeta].iter().any(|a| a == archivo) {
+                faltan.push(modelo.clone());
+            }
+        }
+        Some(faltan)
+    }
+
+    /// Por dónde irá `pedido`: en local con qué flujo, o por la API si se
+    /// pidió. Arranca ComfyUI si hace falta y se sabe cómo. Si lo local no
+    /// puede y Google sí, el error lo dice: gastar lo decide la persona.
+    pub fn via(
+        &self,
+        pedido: &Pedido,
+        motor: Motor,
+        parada: &AtomicBool,
+        avisar: &dyn Fn(Fase),
+    ) -> Result<Via<'_>, String> {
         let (tipo, entrada) = pedido.tipo_y_entrada();
+        let en_api = matches!(tipo, Tipo::Video | Tipo::Imagen);
+        if motor == Motor::Google {
+            return if !en_api {
+                Err("eso solo se hace en local, con ComfyUI".into())
+            } else if !self.puede_api() {
+                Err("no hay respaldo por API: falta la clave de Google o ia-local.json lo tiene apagado".into())
+            } else {
+                Ok(Via::Api)
+            };
+        }
         let local = self
-            .asegurar_comfy()
+            .asegurar_comfy(parada, avisar)
             .and_then(|sistema| self.elegir(tipo, entrada, pedido.flujo_pedido(), &sistema));
         match local {
             Ok(flujo) => Ok(Via::Local(flujo)),
-            Err(motivo) if matches!(tipo, Tipo::Video | Tipo::Imagen) && self.puede_api() => {
-                Ok(Via::Api(motivo))
-            }
-            Err(motivo) if matches!(tipo, Tipo::Video | Tipo::Imagen) => Err(format!(
-                "{motivo}. Tampoco hay respaldo por API: falta la clave de Google o ia-local.json lo tiene apagado"
+            Err(motivo) if parada.load(Ordering::Relaxed) => Err(motivo),
+            Err(motivo) if en_api && self.puede_api() => Err(format!(
+                "{motivo}. Google puede hacerlo, con coste, si la persona quiere: pídelo con motor «google»"
             )),
             Err(motivo) => Err(motivo),
         }
     }
 
-    /// Si `pedido` irá en local, sin arrancar nada ni esperar: ComfyUI
-    /// contesta (o se sabe arrancar) y tiene un flujo con sus modelos. Para
-    /// decirlo al pedir permiso.
-    pub fn ira_en_local(&self, pedido: &Pedido) -> bool {
-        let (tipo, entrada) = pedido.tipo_y_entrada();
-        let sistema = match self.comfy.sistema() {
-            Ok(sistema) => sistema,
-            Err(_) if self.config.comfy.arrancar.is_some() => Sistema {
-                version: String::new(),
-                dispositivo: String::new(),
-                vram_gb: 0.0,
-                vram_libre_gb: 0.0,
-            },
-            Err(_) => return false,
-        };
-        self.elegir(tipo, entrada, pedido.flujo_pedido(), &sistema)
-            .is_ok()
-    }
-
-    /// Hace `pedido` y deja lo que salga en `destino`. `parada` lo corta
-    /// (en local; una llamada a la API ya hecha no se puede cortar).
+    /// Hace `pedido` con `motor` y deja lo que salga en `destino`, contando
+    /// por dónde va a `avisar`. `parada` lo corta (en local; una llamada a
+    /// la API ya hecha no se puede cortar).
     pub fn generar(
         &self,
         pedido: &Pedido,
+        motor: Motor,
         destino: &Path,
         parada: &AtomicBool,
+        avisar: &dyn Fn(Fase),
     ) -> Result<Hecho, String> {
         let inicio = Instant::now();
-        let mut hecho = match self.via(pedido)? {
-            Via::Local(flujo) => self.en_local(flujo, pedido, destino, parada)?,
-            Via::Api(motivo) => {
-                log::info!("generativo: por la API porque {motivo}");
+        let mut hecho = match self.via(pedido, motor, parada, avisar)? {
+            Via::Local(flujo) => {
+                // La tarjeta no da para los dos: el agente de Ollama deja su
+                // memoria mientras se genera, y ComfyUI la suya después.
+                let compartida = self.config.agente_local;
+                if compartida {
+                    self.soltar_ollama();
+                }
+                let hecho = self.en_local(flujo, pedido, destino, parada, avisar);
+                if compartida {
+                    self.comfy.soltar();
+                }
+                hecho?
+            }
+            Via::Api => {
+                avisar(Fase::Generando);
                 self.por_api(pedido, destino)?
             }
         };
@@ -340,12 +400,8 @@ impl Generador {
             }
             return Ok(flujo);
         }
-        let modelos = self.config.modelos();
-        let instalado = |flujo: &&Flujo| {
-            modelos
-                .as_deref()
-                .is_none_or(|carpeta| flujo.faltan(carpeta).is_empty())
-        };
+        let instalado =
+            |flujo: &&Flujo| self.faltan(flujo).is_none_or(|faltan| faltan.is_empty());
         let mut candidatos: Vec<&Flujo> = self.flujos.iter().filter(sirve).collect();
         if candidatos.is_empty() {
             return Err(format!("no hay ningún flujo de {tipo:?} desde {entrada:?}").to_lowercase());
@@ -369,9 +425,28 @@ impl Generador {
         self.config.respaldo.activo() && self.clave_google.is_some()
     }
 
+    /// Pide a Ollama que saque de la tarjeta el modelo del agente; vuelve
+    /// solo la próxima vez que se le hable.
+    fn soltar_ollama(&self) {
+        let Some(modelo) = &self.config.ollama.modelo else {
+            return;
+        };
+        let url = self.config.ollama.url.trim_end_matches('/');
+        let pedido = ureq::post(&format!("{url}/api/generate"))
+            .timeout(Duration::from_secs(15))
+            .send_json(json!({"model": modelo, "keep_alive": 0}));
+        if let Err(error) = pedido {
+            log::info!("generativo: Ollama no soltó la tarjeta: {error}");
+        }
+    }
+
     /// ComfyUI en marcha: si no contesta y `ia-local.json` dice cómo
-    /// arrancarlo, lo arranca y espera a que conteste.
-    fn asegurar_comfy(&self) -> Result<Sistema, String> {
+    /// arrancarlo, lo arranca y espera a que conteste mientras viva.
+    fn asegurar_comfy(
+        &self,
+        parada: &AtomicBool,
+        avisar: &dyn Fn(Fase),
+    ) -> Result<Sistema, String> {
         let motivo = match self.comfy.sistema() {
             Ok(sistema) => return Ok(sistema),
             Err(motivo) => motivo,
@@ -380,7 +455,8 @@ impl Generador {
             return Err(motivo);
         };
         log::info!("generativo: arrancando ComfyUI con {}", programa.display());
-        arrancar(programa).map_err(|error| {
+        avisar(Fase::Arrancando);
+        let mut proceso = arrancar(programa).map_err(|error| {
             format!(
                 "no se pudo arrancar ComfyUI con {}: {error}",
                 programa.display()
@@ -388,9 +464,18 @@ impl Generador {
         })?;
         let inicio = Instant::now();
         while inicio.elapsed() < ARRANQUE {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(1));
+            if parada.load(Ordering::Relaxed) {
+                return Err("parado: ComfyUI sigue arrancando y servirá la próxima vez".into());
+            }
             if let Ok(sistema) = self.comfy.sistema() {
                 return Ok(sistema);
+            }
+            if let Ok(Some(_)) = proceso.try_wait() {
+                return Err(format!(
+                    "ComfyUI se cerró al arrancar: ejecuta {} a mano para ver por qué",
+                    programa.display()
+                ));
             }
         }
         Err(format!(
@@ -405,15 +490,29 @@ impl Generador {
         pedido: &Pedido,
         destino: &Path,
         parada: &AtomicBool,
+        avisar: &dyn Fn(Fase),
     ) -> Result<Hecho, String> {
+        avisar(Fase::Generando);
         let (valores, semilla) = self.valores(flujo, pedido)?;
         let grafo = flujo.rellenar(&valores)?;
+        if let Pedido::Ampliar { archivo, factor, medida: Some(medida) } = pedido
+            && let Some(hechos) = self.por_tramos(&grafo, archivo, *factor, *medida, destino, parada, avisar)?
+        {
+            return Ok(Hecho {
+                archivos: hechos,
+                motor: "ComfyUI".into(),
+                modelo: flujo.meta.nombre.clone(),
+                segundos: 0.0,
+                semilla,
+            });
+        }
         let id = self.comfy.encolar(&grafo)?;
         log::info!(
             "generativo: {} encolado en ComfyUI como {id}",
             flujo.meta.id
         );
         let salidas = self.comfy.esperar(&id, parada, LIMITE, CADA)?;
+        avisar(Fase::Trayendo);
         let archivos = salidas
             .iter()
             .map(|salida| self.comfy.bajar(salida, destino))
@@ -425,6 +524,70 @@ impl Generador {
             segundos: 0.0,
             semilla,
         })
+    }
+
+    /// Amplía el vídeo del `grafo` ya relleno tramo a tramo y los une.
+    /// Ninguno si cabe entero o el flujo no se deja cortar.
+    #[allow(clippy::too_many_arguments)]
+    fn por_tramos(
+        &self,
+        grafo: &Value,
+        archivo: &Path,
+        factor: f64,
+        medida: Medida,
+        destino: &Path,
+        parada: &AtomicBool,
+        avisar: &dyn Fn(Fase),
+    ) -> Result<Option<Vec<PathBuf>>, String> {
+        let cortes = tramos::tramos(medida);
+        let carpeta = format!("komunta/tramos_{}", semilla_nueva());
+        let mut grafos = Vec::new();
+        for (k, (inicio, duracion)) in cortes.iter().enumerate() {
+            match tramos::de_tramo(grafo, *inicio, *duracion, &format!("{carpeta}/{k:04}")) {
+                Some(grafo) => grafos.push(grafo),
+                None => return Ok(None),
+            }
+        }
+        if grafos.is_empty() {
+            return Ok(None);
+        }
+        let resultado = (|| {
+            let mut partes = Vec::new();
+            for (k, grafo) in grafos.iter().enumerate() {
+                log::info!("generativo: ampliando el tramo {} de {}", k + 1, grafos.len());
+                let id = self.comfy.encolar(grafo)?;
+                let salidas = self.comfy.esperar(&id, parada, LIMITE, CADA)?;
+                let salida = salidas.first().ok_or("ComfyUI no dejó el tramo")?;
+                partes.push(format!("{}/{}", salida.subcarpeta.replace('\\', "/"), salida.archivo));
+                // Los fotogramas de este tramo ya no hacen falta.
+                self.comfy.soltar();
+            }
+            let audio = grafo
+                .as_object()
+                .into_iter()
+                .flat_map(|nodos| nodos.values())
+                .find(|nodo| nodo["class_type"] == "LoadVideo")
+                .and_then(|nodo| nodo["inputs"]["file"].as_str())
+                .filter(|_| medida.audio);
+            let prefijo = format!("komunta/{}_x{factor}", base(archivo));
+            let id = self.comfy.encolar(&tramos::unir(&partes, audio, &prefijo))?;
+            let salidas = self.comfy.esperar(&id, parada, LIMITE, CADA)?;
+            avisar(Fase::Trayendo);
+            // Los vídeos que carga se cuentan también como salidas suyas.
+            salidas
+                .iter()
+                .filter(|salida| salida.tipo == "output" && !salida.subcarpeta.contains("tramos_"))
+                .map(|salida| self.comfy.bajar(salida, destino))
+                .collect::<Result<Vec<_>, _>>()
+        })();
+        // Los tramos sueltos no sirven a nadie, salga bien o mal.
+        if let Some(comfy) = &self.config.comfy.carpeta {
+            let _ = std::fs::remove_dir_all(comfy.join("output").join(&carpeta));
+        }
+        match resultado {
+            Ok(archivos) if archivos.is_empty() => Err("ComfyUI no dejó el vídeo ampliado".into()),
+            otro => otro.map(Some),
+        }
     }
 
     /// Los valores de los huecos de `flujo` para `pedido` (las entradas ya
@@ -481,7 +644,7 @@ impl Generador {
                 poner("ALTO", json!(alto));
                 poner("PREFIJO", json!(format!("komunta/imagen_{semilla}")));
             }
-            Pedido::Ampliar { archivo, factor } => {
+            Pedido::Ampliar { archivo, factor, .. } => {
                 let hueco = if es_video(archivo) { "VIDEO" } else { "IMAGEN" };
                 poner(hueco, json!(self.comfy.subir(archivo)?));
                 poner(
@@ -614,9 +777,20 @@ fn redondo(gb: f64) -> f64 {
     (gb * 10.0).round() / 10.0
 }
 
+/// La orden que abre `programa`, un `.bat`, en su ventana minimizada, y dura
+/// lo que él. Va escrita tal cual: `cmd` no entiende las comillas escapadas
+/// con las que Rust pasa los argumentos, y buscaba un programa `\ComfyUI\`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn orden_bat(programa: &Path) -> String {
+    format!(
+        "/D /C start \"ComfyUI\" /MIN /WAIT cmd /D /C call \"{}\"",
+        programa.display()
+    )
+}
+
 /// Arranca `programa` (un `.bat`, `.cmd`, `.ps1`, `.sh` o ejecutable) sin
-/// esperarlo.
-pub fn arrancar(programa: &Path) -> std::io::Result<()> {
+/// esperarlo; el proceso devuelto vive mientras viva él.
+pub fn arrancar(programa: &Path) -> std::io::Result<Child> {
     let extension = programa
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase());
@@ -634,10 +808,12 @@ pub fn arrancar(programa: &Path) -> std::io::Result<()> {
             orden.arg(programa);
             orden
         }
+        #[cfg(windows)]
         Some("bat" | "cmd") => {
+            use std::os::windows::process::CommandExt;
+            const SIN_VENTANA: u32 = 0x0800_0000;
             let mut orden = std::process::Command::new("cmd");
-            orden.args(["/C", "start", "\"ComfyUI\"", "/MIN"]);
-            orden.arg(programa);
+            orden.raw_arg(orden_bat(programa)).creation_flags(SIN_VENTANA);
             orden
         }
         Some("sh") => {
@@ -655,7 +831,6 @@ pub fn arrancar(programa: &Path) -> std::io::Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(drop)
 }
 
 #[cfg(test)]
@@ -672,7 +847,11 @@ mod tests {
         }
     }
 
-    fn generador(config: Config) -> Generador {
+    fn generador(mut config: Config) -> Generador {
+        // Nunca el ComfyUI que haya abierto en el equipo.
+        if config == Config::default() {
+            config.comfy.url = "http://127.0.0.1:9".into();
+        }
         Generador::new(config, flujo::todos(None), None)
     }
 
@@ -838,21 +1017,123 @@ mod tests {
             semilla: None,
             flujo: None,
         };
-        let error = generador.via(&pedido).unwrap_err();
-        assert!(
-            error.contains("no contesta") && error.contains("clave de Google"),
-            "{error}"
-        );
+        let via = |generador: &Generador, pedido: &Pedido, motor| {
+            generador
+                .via(pedido, motor, &AtomicBool::new(false), &|_| {})
+                .map(|via| matches!(via, Via::Api))
+        };
+        let error = via(&generador, &pedido, Motor::Local).unwrap_err();
+        assert!(error.contains("no contesta") && !error.contains("Google"), "{error}");
+        let error = via(&generador, &pedido, Motor::Google).unwrap_err();
+        assert!(error.contains("clave de Google"), "{error}");
         let con_clave = Generador::new(
             generador.config().clone(),
             flujo::todos(None),
             Some("k".into()),
         );
-        assert!(matches!(con_clave.via(&pedido), Ok(Via::Api(_))));
+        let error = via(&con_clave, &pedido, Motor::Local).unwrap_err();
+        assert!(error.contains("con coste"), "never paid for unasked: {error}");
+        assert_eq!(via(&con_clave, &pedido, Motor::Google), Ok(true));
         let ampliar = Pedido::Ampliar {
             archivo: "a.png".into(),
             factor: 2.0,
+            medida: None,
         };
-        assert!(con_clave.via(&ampliar).is_err(), "no API for an upscale");
+        assert!(via(&con_clave, &ampliar, Motor::Google).is_err(), "no API for an upscale");
+    }
+
+    /// A real `.bat` in a folder with a space and brackets: it runs, and
+    /// one that ends is told from one still starting.
+    #[cfg(windows)]
+    #[test]
+    fn a_bat_starts_and_one_that_dies_is_not_waited_for() {
+        let carpeta = std::env::temp_dir().join(format!("komunta bat (x) {}", std::process::id()));
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let bat = carpeta.join("arrancar comfy.bat");
+        std::fs::write(&bat, "@echo off\r\necho hola> \"%~dp0hecho.txt\"\r\nexit /b 1\r\n").unwrap();
+        let mut config = Config::default();
+        config.comfy.url = "http://127.0.0.1:9".into();
+        config.comfy.arrancar = Some(bat);
+        let inicio = Instant::now();
+        let error = generador(config)
+            .asegurar_comfy(&AtomicBool::new(false), &|_| {})
+            .unwrap_err();
+        let corrio = carpeta.join("hecho.txt").is_file();
+        let _ = std::fs::remove_dir_all(&carpeta);
+        assert!(corrio, "the .bat ran");
+        assert!(error.contains("se cerró"), "{error}");
+        assert!(inicio.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn without_a_folder_comfyui_is_asked_which_models_it_has() {
+        use std::io::{BufRead, BufReader, Write};
+        let oyente = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = Config::default();
+        config.comfy.url = format!("http://{}", oyente.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conexion in oyente.incoming().flatten() {
+                let mut lector = BufReader::new(conexion);
+                let mut primera = String::new();
+                let _ = lector.read_line(&mut primera);
+                let mut linea = String::new();
+                while lector.read_line(&mut linea).is_ok_and(|n| n > 2) {
+                    linea.clear();
+                }
+                let cuerpo = if primera.contains("diffusion_models") {
+                    r#"["flux-2-klein-4b.safetensors"]"#
+                } else if primera.contains("text_encoders") {
+                    r#"["qwen_3_4b.safetensors"]"#
+                } else {
+                    r#"["flux2-vae.safetensors"]"#
+                };
+                let _ = write!(
+                    lector.into_inner(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+                    cuerpo.len()
+                );
+            }
+        });
+        let generador = generador(config);
+        let elegido = generador
+            .elegir(Tipo::Imagen, Entrada::Texto, None, &sistema(12.0))
+            .unwrap();
+        assert_eq!(elegido.meta.id, "flux2_klein_4b", "Z-Image is not there");
+        assert!(
+            generador
+                .elegir(Tipo::Video, Entrada::Texto, None, &sistema(12.0))
+                .is_err()
+        );
+    }
+
+    /// Against a real ComfyUI, without RealESRGAN (a plain ×4 stands in
+    /// for it): `KOMUNTA_COMFY_PRUEBA` is its address and
+    /// `KOMUNTA_VIDEO_PRUEBA` a 640×360 video of 5 s at 25 fps with sound.
+    #[test]
+    #[ignore = "needs a ComfyUI running and a video"]
+    fn a_real_comfyui_enlarges_a_long_video_in_stretches() {
+        let mut config = Config::default();
+        config.comfy.url = std::env::var("KOMUNTA_COMFY_PRUEBA").unwrap();
+        let mut flujos = flujo::todos(None);
+        flujos.retain(|f| f.meta.id == "ampliar_video");
+        flujos[0].meta.modelos.clear();
+        flujos[0].prompt.as_object_mut().unwrap().remove("3");
+        flujos[0].prompt["4"] = json!({
+            "class_type": "ImageScaleBy",
+            "inputs": {"image": ["2", 0], "upscale_method": "nearest-exact", "scale_by": 4.0},
+        });
+        let generador = Generador::new(config, flujos, None);
+        let pedido = Pedido::Ampliar {
+            archivo: std::env::var("KOMUNTA_VIDEO_PRUEBA").unwrap().into(),
+            factor: 2.0,
+            // Said to be bigger than it is, for more stretches.
+            medida: Some(Medida { ancho: 1920, alto: 1080, fps: 25.0, segundos: 5.0, audio: true }),
+        };
+        let destino = std::env::temp_dir().join(format!("komunta-tramos-{}", std::process::id()));
+        let hecho = generador
+            .generar(&pedido, Motor::Local, &destino, &AtomicBool::new(false), &|_| {})
+            .unwrap();
+        assert_eq!(hecho.archivos.len(), 1, "{:?}", hecho.archivos);
+        eprintln!("hecho: {}", hecho.archivos[0].display());
     }
 }

@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Komunikia
+
+// "Generate with AI": a picture or a clip from words, on this computer or
+// through Google's API. The state is Rust's (`panes::generar`), published
+// whole as `GenerarData`; it answers through callbacks by name, as the
+// montage wizard does.
+
+import { I18n } from "i18n.slint";
+import { Theme } from "theme/theme.slint";
+import { Modal } from "primitives/modal.slint";
+import { Glyph } from "icons.slint";
+import { Select } from "primitives/select.slint";
+import { PaneScroll } from "workspace/pane.slint";
+import { FormRow, PillButton } from "start.slint";
+
+export struct GenerarData {
+    open: bool,
+    prompt: string,
+    /// A clip rather than a picture.
+    video: bool,
+    /// 0 horizontal, 1 vertical, 2 square.
+    format: int,
+    /// The clip's seconds, from one: 0 is 1 s.
+    seconds: int,
+    /// 0 this computer, 1 Google's API.
+    engine: int,
+    running: bool,
+    /// How the job goes, what it made or why it failed.
+    note: string,
+    error: bool,
+}
+
+export component GenerarDialog inherits Modal {
+    in property <GenerarData> data;
+
+    callback prompt-edited(text: string);
+    /// "video", "format", "seconds", "engine".
+    callback choice-changed(field: string, value: int);
+    /// "begin", "stop", "close".
+    callback action(name: string);
+
+    property <bool> narrow: root.width < 680px;
+
+    open: root.data.open;
+    title: I18n.t("generar.title");
+    glyph: Glyph.sparkle;
+    surface-width: Math.min(600px, root.width - 32px);
+    surface-height: Math.min(560px, root.height - 48px);
+
+    closed => { root.action("close"); }
+
+    VerticalLayout {
+        PaneScroll {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding-left: root.narrow ? 18px : 26px;
+                padding-right: root.narrow ? 18px : 26px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+
+                FormRow {
+                    label: I18n.upper("generar.prompt");
+                    stacked: root.narrow;
+
+                    Rectangle {
+                        height: 110px;
+                        border-radius: Theme.r;
+                        background: Theme.launch-well;
+                        border-width: 1px;
+                        border-color: words.has-focus ? Theme.accent : Theme.line;
+                        clip: true;
+
+                        // Typed here and told to Rust; what Rust publishes
+                        // back is not written over the caret.
+                        words := TextInput {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            enabled: !root.data.running;
+                            color: Theme.fg;
+                            font-size: Theme.fs;
+                            single-line: false;
+                            wrap: word-wrap;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.on-accent;
+                            init => { self.text = root.data.prompt; }
+                            edited => { root.prompt-edited(self.text); }
+                        }
+
+                        if words.text == "" && !words.has-focus: Text {
+                            x: 10px;
+                            y: 8px;
+                            width: parent.width - 20px;
+                            text: I18n.t("generar.promptHint");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("export.format");
+                    stacked: root.narrow;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Select {
+                            options: [I18n.t("clipInspector.still"), I18n.t("common.video")];
+                            current: root.data.video ? 1 : 0;
+                            changed(index) => { root.choice-changed("video", index); }
+                        }
+
+                        Select {
+                            options: [
+                                I18n.t("textPanel.horizontal"),
+                                I18n.t("textPanel.vertical"),
+                                I18n.t("mediaPane.shapeSquare"),
+                            ];
+                            current: root.data.format;
+                            changed(index) => { root.choice-changed("format", index); }
+                        }
+                    }
+                }
+
+                if root.data.video: FormRow {
+                    label: I18n.upper("common.duration");
+                    stacked: root.narrow;
+
+                    Select {
+                        options: ["1 s", "2 s", "3 s", "4 s", "5 s"];
+                        current: root.data.seconds;
+                        changed(index) => { root.choice-changed("seconds", index); }
+                    }
+                }
+
+                FormRow {
+                    label: I18n.upper("generar.where");
+                    stacked: root.narrow;
+                    last: true;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Select {
+                            options: [I18n.t("generar.local"), I18n.t("generar.google")];
+                            current: root.data.engine;
+                            changed(index) => { root.choice-changed("engine", index); }
+                        }
+
+                        if root.data.engine == 0: Text {
+                            text: I18n.t("generar.localHint");
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            padding-left: root.narrow ? 18px : 26px;
+            padding-right: root.narrow ? 18px : 26px;
+            padding-top: 14px;
+            padding-bottom: 18px;
+            spacing: 18px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.data.note;
+                color: root.data.error ? Theme.danger : Theme.fg-muted;
+                font-size: Theme.fs-sm;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.data.running: PillButton {
+                label: I18n.t("voiceover.stop");
+                clicked => { root.action("stop"); }
+            }
+
+            if !root.data.running: PillButton {
+                primary: true;
+                label: I18n.t("start.create");
+                enabled: root.data.prompt != "";
+                clicked => { root.action("begin"); }
+            }
+        }
+    }
+}

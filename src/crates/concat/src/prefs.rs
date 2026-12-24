@@ -144,6 +144,10 @@ pub struct AsistentePrefs {
     pub model: String,
     /// How much it thinks: "low", "medium" or "high"; empty is low.
     pub effort: String,
+    /// Whether a call that brings a file, spends or removes a lot waits
+    /// for the person's yes. Off by default: whichever agent answers, and
+    /// whoever calls through live mode, goes ahead.
+    pub asks: bool,
 }
 
 /// Which AI does what in Komunta's montage, and where the Python engine

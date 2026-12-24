@@ -18,6 +18,7 @@ pub mod asistente;
 pub mod asistente_carpeta;
 pub mod asistente_catalogo;
 pub mod asistente_dictado;
+pub mod asistente_exportar;
 pub mod asistente_externo;
 pub mod asistente_generativo;
 pub mod asistente_guion;
@@ -43,6 +44,7 @@ pub mod montaje_analisis;
 pub mod montaje_descripcion;
 pub mod montaje_modelos;
 pub mod montaje_plan;
+pub mod generar;
 pub mod plantilla;
 pub mod pace;
 pub mod project;
@@ -83,6 +85,8 @@ pub enum Msg {
     Sounds(sounds::SoundsMsg),
     /// To Komunta's "Nuevo montaje" sheet and its Settings page.
     Montaje(montaje::MontajeMsg),
+    /// To Komunta's "Generate with AI" sheet.
+    Generar(generar::GenerarMsg),
     /// To Komunta's "Guion de montaje" pane.
     Guion(guion::GuionMsg),
     /// To Komunta's assistant.
@@ -122,6 +126,7 @@ pub fn activity(msg: &Msg) -> Option<Activity> {
         | Msg::Captions(CaptionsMsg::Progress(_))
         | Msg::Speech(SpeechMsg::Progress(_))
         | Msg::Montaje(MontajeMsg::Progress(_))
+        | Msg::Generar(generar::GenerarMsg::Phase(_))
         | Msg::Guion(GuionMsg::Resized(_))
         | Msg::Asistente(AsistenteMsg::Shown | AsistenteMsg::Event(_))
         | Msg::Settings(SettingsMsg::ModelProgress { .. } | SettingsMsg::InstallProgress { .. }) => {
@@ -155,6 +160,15 @@ pub fn activity(msg: &Msg) -> Option<Activity> {
                         format!("guion: laid out, {} timelines", project.timelines.len())
                     }
                     Err(error) => format!("guion: failed, {error}"),
+                },
+            ));
+        }
+        Msg::Generar(generar::GenerarMsg::Finished(result)) => {
+            return Some(Activity::once(
+                Info,
+                match result {
+                    Ok(medios) => format!("generar: finished, {} file(s)", medios.len()),
+                    Err(error) => format!("generar: failed, {error}"),
                 },
             ));
         }

@@ -21,6 +21,10 @@ use crate::i18n::{t, tf};
 use crate::studio::Studio;
 use crate::ui::MontajeSettingsData;
 
+/// El archivo, junto a `ia-local.json`, con la carpeta que se eligió: así
+/// reanudar tras cerrar Komunta sigue en el mismo sitio.
+const CARPETA_ELEGIDA: &str = "ia-local-carpeta.txt";
+
 /// Lo que pasa con la instalación entre publicaciones.
 #[derive(Default)]
 struct Estado {
@@ -30,8 +34,8 @@ struct Estado {
     proceso: Option<u32>,
     /// Lo que se le pidió, para medir lo bajado.
     encargo: Option<Encargo>,
-    /// La carpeta donde instala.
-    carpeta: PathBuf,
+    /// La carpeta de modelos donde baja.
+    modelos: PathBuf,
     /// Pasos vistos y el último.
     pasos: usize,
     paso: String,
@@ -77,16 +81,65 @@ fn tarjeta() -> Option<&'static Tarjeta> {
     TARJETA.get_or_init(instalador::tarjeta).as_ref()
 }
 
-/// La carpeta de la instalación: la de `ia-local.json` si ya la hay, o la
-/// de por defecto.
-fn carpeta(config: &Config) -> PathBuf {
+/// La carpeta de la instalación: la de `ia-local.json` si la hizo este
+/// instalador (tiene `venv`), la que se eligió, o la de por defecto. Un
+/// ComfyUI que la persona ya tenía se usa, pero nunca se instala encima.
+fn carpeta(config: &Config, datos: &Path) -> PathBuf {
+    instalada(config)
+        .or_else(|| {
+            let elegida = std::fs::read_to_string(datos.join(CARPETA_ELEGIDA)).ok()?;
+            let elegida = elegida.trim();
+            (!elegida.is_empty()).then(|| PathBuf::from(elegida))
+        })
+        .unwrap_or_else(instalador::carpeta_por_defecto)
+}
+
+/// La carpeta donde ya instaló este instalador.
+fn instalada(config: &Config) -> Option<PathBuf> {
     config
         .comfy
         .carpeta
         .as_deref()
         .and_then(Path::parent)
+        .filter(|carpeta| carpeta.join("venv").is_dir())
         .map(Path::to_path_buf)
-        .unwrap_or_else(instalador::carpeta_por_defecto)
+}
+
+/// Lo que le falta al ComfyUI que la persona ya tenía: su carpeta, los
+/// paquetes y cuánto queda por bajar. Nada si lo hizo este instalador (eso
+/// es «Actualizar / reanudar») o si no le falta nada.
+fn faltan(config: &Config, datos: &Path, perfiles: &Perfiles, perfil: &str) -> Option<(PathBuf, Vec<String>, u64)> {
+    if instalada(config).is_some() {
+        return None;
+    }
+    let comfy = config.comfy.carpeta.clone().filter(|c| c.join("main.py").is_file())?;
+    let modelos = comfy.join("models");
+    let flujos = generativo::flujo::todos(Some(&Config::carpeta_flujos(&Config::ruta(datos))));
+    let paquetes = instalador::paquetes_que_faltan(perfiles, perfil, &flujos, &modelos);
+    let archivos: Vec<_> = paquetes
+        .iter()
+        .filter_map(|id| perfiles.paquetes.get(id))
+        .flat_map(|paquete| &paquete.modelos)
+        .collect();
+    let bytes = instalador::por_bajar(&modelos, &archivos);
+    (!paquetes.is_empty()).then_some((comfy, paquetes, bytes))
+}
+
+/// Dónde instalar cuando se elige `carpeta`: en su `KomuntaIA`, porque
+/// desinstalar borra la carpeta entera.
+fn destino(carpeta: &Path) -> PathBuf {
+    if carpeta.file_name().is_some_and(|nombre| nombre == "KomuntaIA") {
+        carpeta.to_path_buf()
+    } else {
+        carpeta.join("KomuntaIA")
+    }
+}
+
+/// Lo que falta por ocupar del perfil `perfil` en `carpeta`, y lo libre.
+fn espacio(perfiles: &Perfiles, perfil: &str, carpeta: &Path, instalado: bool) -> (u64, Option<u64>) {
+    let (hay, total) = instalador::bajado(carpeta, &perfiles.modelos(perfil));
+    let extra = if instalado { 0 } else { instalador::EXTRA_BYTES };
+    (total.saturating_sub(hay) + extra, concat_host::machine::free_space(carpeta))
 }
 
 fn voz_instalada(studio: &Studio) -> bool {
@@ -160,16 +213,10 @@ pub fn publicar(
     }));
 
     // Lo que falta por bajar de ese perfil, y lo libre en ese disco.
-    let carpeta = carpeta(config);
-    let modelos = perfiles.modelos(&actual);
-    let (hay, total) = instalador::bajado(&carpeta, &modelos);
-    let falta = total.saturating_sub(hay)
-        + if instalado {
-            0
-        } else {
-            instalador::EXTRA_BYTES
-        };
-    let libre = concat_host::machine::free_space(&carpeta);
+    let carpeta = carpeta(config, &studio.host.dirs.data);
+    let (hay, _) = instalador::bajado(&carpeta, &perfiles.modelos(&actual));
+    let (falta, libre) = espacio(perfiles, &actual, &carpeta, instalado);
+    datos.local_can_move = instalada(config).is_none();
     datos.local_space_low = libre.is_some_and(|libre| libre < falta);
     datos.local_space = match libre {
         Some(libre) => tf(
@@ -193,6 +240,10 @@ pub fn publicar(
         t("montaje.localInstall")
     }
     .into();
+    datos.local_missing_label = faltan(config, &studio.host.dirs.data, perfiles, &actual)
+        .map(|(_, _, bytes)| tf("montaje.localMissing", &[&instalador::gb(bytes)]))
+        .unwrap_or_default()
+        .into();
     datos.local_voice_installed = voz_instalada(studio);
     datos.local_uninstall_label = if estado.confirmar_borrado {
         t("montaje.localUninstallConfirm")
@@ -219,7 +270,7 @@ pub fn publicar(
         .and(perfiles.paquete_del_paso(&estado.paso))
         .map(|paquete| {
             let modelos: Vec<_> = paquete.modelos.iter().collect();
-            let (hay, total) = instalador::bajado(&estado.carpeta, &modelos);
+            let (hay, total) = instalador::bajado_en(&estado.modelos, &modelos);
             if total == 0 {
                 0.0
             } else {
@@ -255,8 +306,53 @@ pub fn accion(nombre: &str, studio: &mut Studio, config: &Config) -> bool {
     match nombre {
         "local-install" => {
             let perfil = perfil(config, estado().elegido.as_deref());
+            if let Some((_, perfiles)) = perfiles() {
+                let carpeta = carpeta(config, &studio.host.dirs.data);
+                let instalado = Config::ruta(&studio.host.dirs.data).exists();
+                let (falta, libre) = espacio(perfiles, &perfil, &carpeta, instalado);
+                if let Some(libre) = libre.filter(|libre| *libre < falta) {
+                    let aviso = tf(
+                        "montaje.localNoRoom",
+                        &[&instalador::gb(falta), &instalador::gb(libre), &carpeta.display()],
+                    );
+                    studio.notify(&aviso, true);
+                    return true;
+                }
+            }
             let voz = voz_instalada(studio);
             lanzar(studio, config, Encargo::Instalar { perfil, voz });
+        }
+        "local-missing" => {
+            let perfil = perfil(config, estado().elegido.as_deref());
+            let encontrado = perfiles().and_then(|(_, p)| faltan(config, &studio.host.dirs.data, p, &perfil));
+            let Some((comfy, paquetes, bytes)) = encontrado else {
+                return true;
+            };
+            if let Some(libre) = concat_host::machine::free_space(&comfy).filter(|libre| *libre < bytes) {
+                let aviso = tf(
+                    "montaje.localNoRoom",
+                    &[&instalador::gb(bytes), &instalador::gb(libre), &comfy.display()],
+                );
+                studio.notify(&aviso, true);
+                return true;
+            }
+            lanzar(studio, config, Encargo::SoloModelos { comfy, paquetes });
+        }
+        "local-folder" => {
+            if estado().proceso.is_some() || instalada(config).is_some() {
+                return true;
+            }
+            let titulo = t("montaje.localFolder");
+            crate::host::after_dialog(
+                move || crate::platform::pick_folder(&titulo, ""),
+                |studio, _, _, carpeta| {
+                    let archivo = studio.host.dirs.data.join(CARPETA_ELEGIDA);
+                    let elegida = destino(&carpeta);
+                    if let Err(error) = std::fs::write(&archivo, elegida.to_string_lossy().as_bytes()) {
+                        studio.notify(&format!("{}: {error}", archivo.display()), true);
+                    }
+                },
+            );
         }
         "local-voice" => lanzar(studio, config, Encargo::SoloVoz),
         "local-cancel" => {
@@ -277,7 +373,11 @@ fn lanzar(studio: &mut Studio, config: &Config, encargo: Encargo) {
     let Some((scripts, _)) = perfiles() else {
         return;
     };
-    let carpeta = carpeta(config);
+    let carpeta = carpeta(config, &studio.host.dirs.data);
+    let modelos = match &encargo {
+        Encargo::SoloModelos { comfy, .. } => comfy.join("models"),
+        _ => carpeta.join("ComfyUI").join("models"),
+    };
     let orden = instalador::orden(scripts, &carpeta, &studio.host.dirs.data, &encargo);
     {
         let mut estado = estado();
@@ -287,7 +387,7 @@ fn lanzar(studio: &mut Studio, config: &Config, encargo: Encargo) {
         *estado = Estado {
             elegido: estado.elegido.take(),
             encargo: Some(encargo),
-            carpeta,
+            modelos,
             ..Estado::default()
         };
     }
@@ -348,9 +448,13 @@ fn terminado(studio: &mut Studio, resultado: Result<(), String>) {
     let encargo = estado.encargo.take();
     estado.proceso = None;
     let texto = match (resultado, estado.cancelado) {
+        (_, true) if matches!(encargo, Some(Encargo::SoloModelos { .. })) => {
+            Err(t("montaje.localMissingCancelled"))
+        }
         (_, true) => Err(t("montaje.localCancelled")),
         (Ok(()), _) => Ok(match encargo {
             Some(Encargo::SoloVoz) => t("montaje.localVoiceDone"),
+            Some(Encargo::SoloModelos { .. }) => t("montaje.localMissingDone"),
             _ => t("montaje.localDone"),
         }),
         (Err(error), _) => Err(tf("montaje.localFailed", &[&error, &estado.linea])),
@@ -433,4 +537,23 @@ fn strings(items: impl Iterator<Item = String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         items.map(SharedString::from).collect::<Vec<_>>(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_installs_in_a_folder_of_its_own_and_remembers_the_one_chosen() {
+        let datos = std::env::temp_dir().join(format!("komunta-ia-carpeta-{}", std::process::id()));
+        std::fs::create_dir_all(&datos).unwrap();
+        let config = Config::default();
+        assert_eq!(carpeta(&config, &datos), instalador::carpeta_por_defecto());
+        let elegida = destino(&datos);
+        assert_eq!(elegida, datos.join("KomuntaIA"));
+        assert_eq!(destino(&elegida), elegida);
+        std::fs::write(datos.join(CARPETA_ELEGIDA), elegida.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(carpeta(&config, &datos), elegida);
+        let _ = std::fs::remove_dir_all(&datos);
+    }
 }

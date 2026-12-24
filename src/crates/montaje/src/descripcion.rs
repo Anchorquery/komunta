@@ -27,8 +27,8 @@ pub struct Descriptor {
     pub limite_diario: Option<u32>,
 }
 
-/// The command-line AI that describes instead of the API providers, with
-/// no key - Codex, Gemini CLI or Claude Code - when the team chose one, or
+/// The AI that describes instead of the API providers, with no key -
+/// Codex, Gemini CLI, Claude Code, or Ollama on this computer - when the team chose one, or
 /// when "auto" goes with one planning.
 pub fn mirador(ia: &Ia, config: &Value) -> Option<&'static str> {
     let preferido = preferido(ia, config)?;
@@ -37,7 +37,10 @@ pub fn mirador(ia: &Ia, config: &Value) -> Option<&'static str> {
         "auto" => cerebro?,
         elegido => elegido,
     };
-    MiradorCli::MODOS.into_iter().find(|cli| *cli == modo)
+    MiradorCli::MODOS
+        .into_iter()
+        .chain([crate::plan::ollama::NOMBRE])
+        .find(|cli| *cli == modo)
 }
 
 /// The providers that describe for `ia` under the engine's `config`, in

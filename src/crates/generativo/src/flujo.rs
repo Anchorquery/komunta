@@ -101,7 +101,7 @@ pub struct Flujo {
 }
 
 /// Los flujos de serie, tal cual están en `flujos/`.
-const DE_SERIE: [(&str, &str); 9] = [
+const DE_SERIE: [(&str, &str); 10] = [
     (
         "wan22_5b_texto",
         include_str!("../flujos/wan22_5b_texto.json"),
@@ -121,6 +121,10 @@ const DE_SERIE: [(&str, &str); 9] = [
     (
         "z_image_turbo",
         include_str!("../flujos/z_image_turbo.json"),
+    ),
+    (
+        "flux2_klein_4b",
+        include_str!("../flujos/flux2_klein_4b.json"),
     ),
     (
         "ampliar_imagen",

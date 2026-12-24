@@ -13,6 +13,8 @@
 //!   qué modelo de Ollama y si se puede tirar de API.
 //! - [`respaldo`]: Google (Gemini Omni para vídeo, Nano Banana para
 //!   imagen) cuando ComfyUI no está o no tiene el modelo.
+//! - `tramos`: ampliar un vídeo largo por partes, para que quepa en la
+//!   memoria.
 //! - [`Generador`]: junta todo: elige flujo, calcula tamaños y
 //!   fotogramas, sube lo que haga falta, espera y deja los archivos en la
 //!   carpeta pedida.
@@ -23,7 +25,9 @@ pub mod flujo;
 mod generador;
 pub mod instalador;
 pub mod respaldo;
+mod tramos;
 
 pub use config::Config;
 pub use flujo::Flujo;
-pub use generador::{Formato, Generador, Hecho, Pedido, Via, arrancar, fotogramas};
+pub use tramos::Medida;
+pub use generador::{Fase, Formato, Generador, Hecho, Motor, Pedido, Via, arrancar, fotogramas};

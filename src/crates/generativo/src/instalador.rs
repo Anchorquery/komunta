@@ -18,6 +18,8 @@ use std::process::{Child, Command, Stdio};
 
 use serde::Deserialize;
 
+use crate::flujo::Flujo;
+
 /// Los perfiles y paquetes de `perfiles.json`, lo que la app necesita de él.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Perfiles {
@@ -105,12 +107,74 @@ impl Perfiles {
     }
 }
 
+/// Los paquetes de un perfil que merece la pena bajar a un ComfyUI que ya
+/// había, con sus modelos en `modelos`: aquellos a los que les falta algún
+/// archivo, salvo los que solo hacen lo que otro flujo ya puede hacer con lo
+/// que hay (quien tiene FLUX Klein no necesita además Z-Image).
+pub fn paquetes_que_faltan(perfiles: &Perfiles, perfil: &str, flujos: &[Flujo], modelos: &Path) -> Vec<String> {
+    let hace = |flujo: &Flujo| (flujo.meta.tipo, flujo.meta.entrada);
+    let mut cubierto: Vec<_> = flujos
+        .iter()
+        .filter(|flujo| flujo.faltan(modelos).is_empty())
+        .map(hace)
+        .collect();
+    let mut faltan = Vec::new();
+    let Some(perfil) = perfiles.perfiles.get(perfil) else {
+        return faltan;
+    };
+    for id in &perfil.paquetes {
+        let Some(paquete) = perfiles.paquetes.get(id).filter(|paquete| !paquete.token) else {
+            continue;
+        };
+        let archivos: Vec<String> = paquete
+            .modelos
+            .iter()
+            .map(|modelo| format!("{}/{}", modelo.carpeta, modelo.archivo))
+            .collect();
+        if archivos.iter().all(|archivo| modelos.join(archivo).is_file()) {
+            continue;
+        }
+        let suyos: Vec<_> = flujos
+            .iter()
+            .filter(|flujo| !flujo.meta.modelos.is_empty() && flujo.meta.modelos.iter().all(|m| archivos.contains(m)))
+            .map(hace)
+            .collect();
+        if !suyos.is_empty() && suyos.iter().all(|que| cubierto.contains(que)) {
+            continue;
+        }
+        cubierto.extend(suyos);
+        faltan.push(id.clone());
+    }
+    faltan
+}
+
 /// Bytes de `modelos` ya en `ComfyUI/models` y bytes en total.
 pub fn bajado(carpeta: &Path, modelos: &[&Modelo]) -> (u64, u64) {
-    let base = carpeta.join("ComfyUI").join("models");
+    bajado_en(&carpeta.join("ComfyUI").join("models"), modelos)
+}
+
+/// Lo que queda por bajar de `modelos` a la carpeta `base`, en un ComfyUI
+/// que ya había: un archivo que está no se vuelve a bajar, mida lo que mida.
+pub fn por_bajar(base: &Path, modelos: &[&Modelo]) -> u64 {
+    modelos
+        .iter()
+        .filter(|modelo| !base.join(&modelo.carpeta).join(&modelo.archivo).is_file())
+        .map(|modelo| {
+            let (hay, total) = bajado_en(base, &[modelo]);
+            total.saturating_sub(hay)
+        })
+        .sum()
+}
+
+/// [`bajado`] con la carpeta de modelos dada; cuenta también lo que va por
+/// la mitad (`.part`).
+pub fn bajado_en(base: &Path, modelos: &[&Modelo]) -> (u64, u64) {
     modelos.iter().fold((0, 0), |(hay, total), modelo| {
         let esperado = modelo.bytes.unwrap_or(0);
-        let tiene = std::fs::metadata(base.join(&modelo.carpeta).join(&modelo.archivo))
+        let archivo = base.join(&modelo.carpeta).join(&modelo.archivo);
+        let parte = base.join(&modelo.carpeta).join(format!("{}.part", modelo.archivo));
+        let tiene = std::fs::metadata(archivo)
+            .or_else(|_| std::fs::metadata(parte))
             .map(|m| m.len())
             .unwrap_or(0);
         let cuenta = if esperado > 0 {
@@ -207,6 +271,13 @@ pub enum Encargo {
     },
     /// Solo la voz en euskera.
     SoloVoz,
+    /// Solo estos paquetes de modelos, en un ComfyUI que ya había.
+    SoloModelos {
+        /// La carpeta de ese ComfyUI, la que tiene `main.py`.
+        comfy: PathBuf,
+        /// Los paquetes, por id.
+        paquetes: Vec<String>,
+    },
 }
 
 /// La orden que lanza el script para `encargo`.
@@ -233,6 +304,10 @@ pub fn orden(scripts: &Path, carpeta: &Path, datos: &Path, encargo: &Encargo) ->
             Encargo::SoloVoz => {
                 orden.arg("-SoloVoz");
             }
+            Encargo::SoloModelos { comfy, paquetes } => {
+                orden.arg("-SoloModelos").arg("-Comfy").arg(comfy);
+                orden.arg("-Paquetes").arg(paquetes.join(","));
+            }
         }
     } else {
         orden = Command::new("bash");
@@ -247,6 +322,10 @@ pub fn orden(scripts: &Path, carpeta: &Path, datos: &Path, encargo: &Encargo) ->
             }
             Encargo::SoloVoz => {
                 orden.arg("--solo-voz");
+            }
+            Encargo::SoloModelos { comfy, paquetes } => {
+                orden.arg("--solo-modelos").arg("--comfy").arg(comfy);
+                orden.arg("--paquetes").arg(paquetes.join(","));
             }
         }
         // El script de Linux busca los datos de Komunta aquí.
@@ -500,6 +579,36 @@ mod tests {
         std::fs::write(vae.join("b.safetensors"), [0u8; 5]).unwrap();
         assert_eq!(bajado(&carpeta, &lista), (15, 40));
         std::fs::remove_dir_all(&carpeta).unwrap();
+    }
+
+    #[test]
+    fn a_comfyui_of_ones_own_gets_only_what_it_cannot_do_yet() {
+        let base = std::env::temp_dir().join(format!("komunta-faltan-{}", std::process::id()));
+        let perfiles = perfiles();
+        let flujos = crate::flujo::todos(None);
+        let faltan = || paquetes_que_faltan(&perfiles, "12gb", &flujos, &base);
+        let poner = |id: &str| {
+            let flujo = flujos.iter().find(|f| f.meta.id == id).unwrap();
+            for modelo in &flujo.meta.modelos {
+                let ruta = base.join(modelo);
+                std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+                std::fs::write(ruta, "x").unwrap();
+            }
+        };
+        assert_eq!(faltan(), ["wan22_5b", "z_image", "utilidades"]);
+        poner("flux2_klein_4b");
+        poner("wan22_5b_texto");
+        assert_eq!(faltan(), ["utilidades"]);
+        let utilidades: Vec<&Modelo> = perfiles.paquetes["utilidades"].modelos.iter().collect();
+        let (_, total) = bajado_en(&base, &utilidades);
+        assert_eq!(por_bajar(&base, &utilidades), total);
+        poner("ampliar_imagen");
+        assert_eq!(faltan(), ["utilidades"]);
+        assert_eq!(por_bajar(&base, &utilidades), total - utilidades[0].bytes.unwrap());
+        poner("interpolar_video");
+        poner("quitar_fondo");
+        assert!(faltan().is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

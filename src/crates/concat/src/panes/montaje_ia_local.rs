@@ -32,6 +32,22 @@ fn config(studio: &Studio) -> (Config, Option<String>) {
     }
 }
 
+/// Los `ajustes` del montaje con el Ollama de `ia-local.json`, salvo lo que
+/// ya digan ellos.
+pub fn con_ollama(mut ajustes: serde_json::Value) -> serde_json::Value {
+    let config = concat_host::dirs::AppDirs::locate()
+        .and_then(|dirs| Config::cargar(&Config::ruta(&dirs.data)))
+        .unwrap_or_default();
+    let propios = &mut ajustes["ia"]["ollama"];
+    if propios["url"].is_null() {
+        propios["url"] = config.ollama.url.into();
+    }
+    if propios["modelo"].is_null() {
+        propios["modelo"] = config.ollama.modelo.into();
+    }
+    ajustes
+}
+
 /// La sección como la dibuja la ventana, en `datos`.
 pub fn publicar(studio: &Studio, datos: &mut MontajeSettingsData) {
     let ruta = ruta(studio);
@@ -108,7 +124,7 @@ pub fn elegido(campo: &str, indice: i32, studio: &mut Studio) {
     }
 }
 
-/// Un botón: `local-start`, `local-open` o `local-flows`. Devuelve si era
+/// Un botón: `local-start`, `local-use`, `local-open` o `local-flows`. Devuelve si era
 /// de esta sección.
 pub fn accion(nombre: &str, studio: &mut Studio) -> bool {
     let (config, _) = config(studio);
@@ -118,10 +134,18 @@ pub fn accion(nombre: &str, studio: &mut Studio) -> bool {
     let resultado = match nombre {
         "local-start" => match config.comfy.arrancar.as_deref() {
             Some(programa) => generativo::arrancar(programa)
-                .map(|()| studio.notify(&t("montaje.localStarting"), false))
+                .map(|_| studio.notify(&t("montaje.localStarting"), false))
                 .map_err(|error| error.to_string()),
             None => Err(t("montaje.localNoStarter")),
         },
+        "local-use" => {
+            let titulo = t("montaje.localUse");
+            crate::host::after_dialog(
+                move || platform::pick_folder(&titulo, ""),
+                |studio, _, _, carpeta| usar(studio, &carpeta),
+            );
+            Ok(())
+        }
         "local-open" => platform::open_link(&config.comfy.url),
         "local-flows" => {
             let carpeta = Config::carpeta_flujos(&ruta(studio));
@@ -134,6 +158,21 @@ pub fn accion(nombre: &str, studio: &mut Studio) -> bool {
         studio.notify(&error, true);
     }
     true
+}
+
+/// Apunta `ia-local.json` al ComfyUI que la persona ya tiene en `carpeta`.
+/// Los flujos preferidos se olvidan: eran los de otra instalación.
+fn usar(studio: &mut Studio, carpeta: &Path) {
+    let ruta = ruta(studio);
+    let resultado = Config::cargar(&ruta).and_then(|mut config| {
+        config.usar_comfy(carpeta)?;
+        config.flujos = Default::default();
+        config.guardar(&ruta)
+    });
+    match resultado {
+        Ok(()) => studio.notify(&tf("montaje.localFound", &[&carpeta.display()]), false),
+        Err(error) => studio.notify(&error, true),
+    }
 }
 
 fn strings<const N: usize>(items: [String; N]) -> ModelRc<SharedString> {

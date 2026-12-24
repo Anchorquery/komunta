@@ -53,6 +53,19 @@ pub enum Encuadre {
     Llenar,
 }
 
+/// How captions come up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Aparicion {
+    /// Each line whole, for as long as it is said.
+    #[default]
+    Linea,
+    /// Each word on its own, when it is said. Titles and piled lines stay
+    /// whole, and so does a line that is not what the voice says (a
+    /// translation): it has no word times to follow.
+    Palabra,
+}
+
 /// A kind of video.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,6 +87,8 @@ pub struct Receta {
     pub duracion: Option<[f64; 2]>,
     /// What to do with captions.
     pub subtitulos: ModoSubtitulos,
+    /// Whether captions come up line by line or word by word.
+    pub aparicion: Aparicion,
     /// Where the music comes from.
     pub musica: ModoMusica,
     /// Music level under the voice.
@@ -88,7 +103,8 @@ pub struct Receta {
     pub enfasis: f64,
     /// How tight the cuts are.
     pub ritmo: Ritmo,
-    /// Emphasised captions flash one word huge before they show.
+    /// Emphasised captions flash one word huge before they show. Off
+    /// unless asked for: the word is on screen twice.
     pub gigante: bool,
     /// How shots of another shape fill the frame.
     pub encuadre: Encuadre,
@@ -105,6 +121,7 @@ impl Default for Receta {
             formatos_extra: Vec::new(),
             duracion: None,
             subtitulos: ModoSubtitulos::Documento,
+            aparicion: Aparicion::Linea,
             musica: ModoMusica::Material,
             volumen_musica: 0.16,
             recursos: 0.5,
@@ -112,7 +129,7 @@ impl Default for Receta {
             max_cara: 6.0,
             enfasis: 0.33,
             ritmo: Ritmo::Natural,
-            gigante: true,
+            gigante: false,
             encuadre: Encuadre::FondoBorroso,
         }
     }
@@ -185,7 +202,7 @@ impl Receta {
             ));
         }
         reglas.push(format!(
-            "- Recursos: cubren aprox. el {:.0} % del tiempo, de {:.1} a {:.1} s cada uno; nunca más de {:.0} s seguidos de persona hablando sin recurso.",
+            "- Recursos: como mucho el {:.0} % del tiempo, de {:.1} a {:.1} s cada uno. Es un tope, no una meta: solo los que enseñan lo que se dice. Si los hay, intenta que no pasen más de {:.0} s seguidos de persona hablando.",
             self.recursos * 100.0,
             self.plano[0],
             self.plano[1],
@@ -214,6 +231,18 @@ impl Receta {
                 "- Énfasis: aprox. 1 de cada {:.0} líneas.",
                 (1.0 / self.enfasis.max(0.05)).round()
             ));
+            if self.gigante {
+                reglas.push(
+                    "- Palabra gigante: en cada \"enfasis\" pon en \"destello\" UNA palabra corta y potente de esa línea, que sale enorme un instante antes que ella."
+                        .to_owned(),
+                );
+            }
+        }
+        if self.aparicion == Aparicion::Palabra && self.subtitulos == ModoSubtitulos::Documento {
+            reglas.push(
+                "- Los subtítulos salen palabra a palabra al ritmo de la voz: ancla cada uno, con \"desde\" y \"hasta\", a las palabras exactas que dice."
+                    .to_owned(),
+            );
         }
         reglas.push(
             match self.musica {
@@ -317,23 +346,77 @@ pub fn guardar(carpeta: &Path, receta: &Receta) -> Result<(), Error> {
     std::fs::write(&ruta, texto).map_err(|e| Error::Escribir(ruta, e))
 }
 
-/// The recipe's caption choice applied to a plan: none clears them; from
-/// the voice writes them when the plan brought none (the AI may still have
-/// placed titles).
+/// The recipe's caption choice applied to a plan: none clears them, the
+/// B-roll that hung from one staying where it was; from the voice writes
+/// them for every word the plan's own captions - the titles the AI may
+/// place - do not cover. They go after the plan's, so a caption's index
+/// still means what it means in the plan; the timeline sorts them. Whether
+/// they come up word by word is the recipe's too.
 pub fn aplicar(trabajo: &mut Trabajo, receta: &Receta, max_letras: usize) {
     trabajo.ritmo = receta.ritmo;
     match receta.subtitulos {
-        ModoSubtitulos::Ninguno => trabajo.plan.subtitulos.clear(),
-        ModoSubtitulos::Voz if trabajo.plan.subtitulos.is_empty() => {
-            trabajo.plan.subtitulos = subtitulos_de_la_voz(trabajo, max_letras);
+        ModoSubtitulos::Ninguno => {
+            soltar_recursos(trabajo);
+            trabajo.plan.subtitulos.clear();
+        }
+        ModoSubtitulos::Voz => {
+            let voz = subtitulos_de_la_voz(trabajo, max_letras);
+            trabajo.plan.subtitulos.extend(voz);
         }
         _ => {}
     }
+    for sub in &mut trabajo.plan.subtitulos {
+        sub.palabra_a_palabra = receta.aparicion == Aparicion::Palabra;
+    }
+}
+
+/// Anchors to its take every piece of B-roll that covers a caption, for as
+/// long as the caption's words last: the captions are about to go. One
+/// over a caption the plan does not have is left for the timeline to refuse.
+fn soltar_recursos(trabajo: &mut Trabajo) {
+    let Trabajo { plan, analisis, .. } = trabajo;
+    for recurso in &mut plan.recursos {
+        let Some(sub) = recurso.subtitulo.and_then(|n| plan.subtitulos.get(n)) else {
+            continue;
+        };
+        let palabras = plan
+            .tomas
+            .get(sub.toma)
+            .and_then(|toma| analisis.clips.iter().find(|c| c.id == toma.clip))
+            .and_then(|c| c.transcripcion.as_ref())
+            .map(|t| t.palabras.as_slice())
+            .unwrap_or_default();
+        let dichas = sub
+            .desde
+            .and_then(|n| palabras.get(n))
+            .zip(sub.hasta.and_then(|n| palabras.get(n)))
+            .map(|(a, b)| b.fin - a.ini);
+        recurso.subtitulo = None;
+        recurso.toma = Some(sub.toma);
+        recurso.palabra = sub.desde;
+        recurso.seg = sub.seg;
+        recurso.dur = Some(dichas.or(sub.dur).unwrap_or(2.0).clamp(1.2, 3.0));
+    }
+}
+
+/// Whether a word is only a hesitation, a sound no caption shows. The
+/// fillers the analysis marks are more than these: "este", "pues" or
+/// "vale" are often what the sentence says ("este año"), so they are the
+/// AI's to cut, not the captions' to lose.
+fn titubeo(palabra: &crate::entrada::Palabra) -> bool {
+    let sonido: String = palabra
+        .txt
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect();
+    palabra.coletilla && matches!(sonido.as_str(), "eh" | "ehm" | "em" | "eeh" | "mm")
 }
 
 /// Captions written from what each take says: the kept words, cut into
 /// lines at sentence ends, pauses, a length in letters or three seconds.
-/// Fillers the analysis marked are left out of the text.
+/// Hesitations ([`titubeo`]) are left out of the text, and words a caption
+/// of the plan covers are left to it.
 pub fn subtitulos_de_la_voz(trabajo: &Trabajo, max_letras: usize) -> Vec<Subtitulo> {
     let mut subs = Vec::new();
     for (k, toma) in trabajo.plan.tomas.iter().enumerate() {
@@ -352,20 +435,28 @@ pub fn subtitulos_de_la_voz(trabajo: &Trabajo, max_letras: usize) -> Vec<Subtitu
         };
         let (desde, hasta) = (toma.desde.unwrap_or(0), toma.hasta.unwrap_or(0));
         let fuera = |i: usize| toma.quitar.iter().any(|[a, b]| (*a..=*b).contains(&i));
+        let cubiertas: Vec<(usize, usize)> = trabajo
+            .plan
+            .subtitulos
+            .iter()
+            .filter(|s| s.toma == k)
+            .filter_map(|s| Some((s.desde?, s.hasta?)))
+            .collect();
+        let cubierta = |n: usize| cubiertas.iter().any(|(a, b)| (*a..=*b).contains(&n));
         // (position, word) of what is kept.
         let kept: Vec<(usize, &crate::entrada::Palabra)> = palabras
             .iter()
             .enumerate()
             .skip(desde)
             .take((hasta + 1).saturating_sub(desde))
-            .filter(|(_, p)| !fuera(p.i))
+            .filter(|(n, p)| !fuera(p.i) && !cubierta(*n))
             .collect();
         let mut linea: Vec<(usize, &crate::entrada::Palabra)> = Vec::new();
         let cerrar = |linea: &mut Vec<(usize, &crate::entrada::Palabra)>,
                       subs: &mut Vec<Subtitulo>| {
             let texto = linea
                 .iter()
-                .filter(|(_, p)| !p.coletilla)
+                .filter(|(_, p)| !titubeo(p))
                 .map(|(_, p)| p.txt.trim())
                 .filter(|t| !t.is_empty())
                 .collect::<Vec<_>>()
@@ -385,7 +476,7 @@ pub fn subtitulos_de_la_voz(trabajo: &Trabajo, max_letras: usize) -> Vec<Subtitu
             linea.clear();
         };
         for (n, p) in kept {
-            if let Some((_, ant)) = linea.last() {
+            if let Some((m, ant)) = linea.last() {
                 let letras: usize = linea
                     .iter()
                     .map(|(_, p)| p.txt.trim().chars().count() + 1)
@@ -394,7 +485,9 @@ pub fn subtitulos_de_la_voz(trabajo: &Trabajo, max_letras: usize) -> Vec<Subtitu
                 let pausa = p.ini - ant.fin > 0.6;
                 let larga = letras + p.txt.trim().chars().count() > max_letras;
                 let lenta = p.fin - linea[0].1.ini > 3.0;
-                if fin_frase || pausa || larga || lenta {
+                // Never across a title: a line's end is its last word's.
+                let titulo = (*m..n).any(cubierta);
+                if fin_frase || pausa || larga || lenta || titulo {
                     cerrar(&mut linea, &mut subs);
                 }
             }
@@ -424,12 +517,14 @@ mod tests {
                         ini: *ini,
                         fin: *fin,
                         txt: (*txt).to_owned(),
-                        coletilla: *txt == "eh,",
+                        coletilla: matches!(*txt, "eh," | "este" | "vale,"),
                     })
                     .collect(),
             }),
             encuadre: None,
             voz: None,
+            nivel: None,
+            uso: None,
         });
         t.plan.tomas.push(Toma {
             clip: "a".to_owned(),
@@ -457,7 +552,62 @@ mod tests {
     }
 
     #[test]
-    fn none_clears_and_voice_fills_only_an_empty_plan() {
+    fn only_hesitations_are_left_out_of_a_caption() {
+        let t = trabajo(&[
+            ("Vale,", 0.0, 0.2),
+            ("vale,", 0.2, 0.4),
+            ("eh,", 0.4, 0.6),
+            ("este", 0.6, 0.8),
+            ("año", 0.8, 1.0),
+        ]);
+        assert_eq!(subtitulos_de_la_voz(&t, 32)[0].texto, "Vale, vale, este año");
+    }
+
+    #[test]
+    fn a_title_keeps_its_index_and_the_voice_fills_the_rest() {
+        let mut t = trabajo(&[
+            ("Kaixo", 0.0, 0.3),
+            ("denoi.", 0.3, 0.6),
+            ("Gaur", 0.7, 1.0),
+            ("hasiko", 1.0, 1.3),
+            ("gara", 1.3, 1.6),
+        ]);
+        t.plan.subtitulos.push(Subtitulo {
+            texto: "TÍTULO".to_owned(),
+            desde: Some(2),
+            hasta: Some(2),
+            estilo: Some("clave".to_owned()),
+            ..Subtitulo::default()
+        });
+        let voz = Receta { subtitulos: ModoSubtitulos::Voz, ..Receta::default() };
+        aplicar(&mut t, &voz, 32);
+        let textos: Vec<&str> = t.plan.subtitulos.iter().map(|s| s.texto.as_str()).collect();
+        assert_eq!(textos, ["TÍTULO", "Kaixo denoi.", "hasiko gara"]);
+    }
+
+    #[test]
+    fn without_captions_the_b_roll_over_one_stays_where_it_was() {
+        let mut t = trabajo(&[("Hola", 0.0, 0.3), ("a", 1.0, 1.2), ("todos", 1.3, 2.6)]);
+        t.plan.subtitulos.push(Subtitulo {
+            texto: "a todos".to_owned(),
+            desde: Some(1),
+            hasta: Some(2),
+            ..Subtitulo::default()
+        });
+        t.plan.recursos.push(crate::entrada::Recurso {
+            clip: "b".to_owned(),
+            subtitulo: Some(0),
+            ..Default::default()
+        });
+        let ninguno = Receta { subtitulos: ModoSubtitulos::Ninguno, ..Receta::default() };
+        aplicar(&mut t, &ninguno, 32);
+        let r = &t.plan.recursos[0];
+        assert_eq!((r.subtitulo, r.toma, r.palabra), (None, Some(0), Some(1)));
+        assert!((r.dur.unwrap() - 1.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn none_clears_and_voice_fills_an_empty_plan() {
         let mut t = trabajo(&[("Hola", 0.0, 0.3)]);
         let voz = Receta {
             subtitulos: ModoSubtitulos::Voz,
@@ -471,6 +621,31 @@ mod tests {
         };
         aplicar(&mut t, &ninguno, 32);
         assert!(t.plan.subtitulos.is_empty());
+    }
+
+    #[test]
+    fn word_by_word_is_the_recipes_choice_and_lines_the_default() {
+        let palabras = [("Kaixo", 0.0, 0.4), ("denoi.", 0.4, 0.9)];
+        let voz = Receta { subtitulos: ModoSubtitulos::Voz, ..Receta::default() };
+        let mut t = trabajo(&palabras);
+        aplicar(&mut t, &voz, 32);
+        assert!(t.plan.subtitulos.iter().all(|s| !s.palabra_a_palabra));
+        assert!(!voz.reglas().contains("palabra a palabra"));
+
+        let mut t = trabajo(&palabras);
+        aplicar(&mut t, &Receta { aparicion: Aparicion::Palabra, ..voz }, 32);
+        assert_eq!(t.plan.subtitulos.len(), 1);
+        assert!(t.plan.subtitulos[0].palabra_a_palabra);
+    }
+
+    #[test]
+    fn a_recipe_saved_before_the_choice_shows_whole_lines() {
+        let vieja: Receta = serde_json::from_str(r#"{"id": "x", "nombre": "X"}"#).unwrap();
+        assert_eq!(vieja.aparicion, Aparicion::Linea);
+        let nueva: Receta =
+            serde_json::from_str(r#"{"id": "x", "aparicion": "palabra"}"#).unwrap();
+        assert_eq!(nueva.aparicion, Aparicion::Palabra);
+        assert!(nueva.reglas().contains("palabra a palabra"));
     }
 
     #[test]

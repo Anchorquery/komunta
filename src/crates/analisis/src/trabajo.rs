@@ -259,7 +259,15 @@ mod analizar {
                 .cache
                 .zip(clave.as_deref())
                 .and_then(|(cache, clave)| cache.leer(clave, &video.id, trabajo));
-            if let Some(clip) = visto {
+            if let Some(mut clip) = visto {
+                // Kept before levels were measured: measured now, without
+                // transcribing it again.
+                if nivelar(&mut clip, &video.ruta)
+                    && let Some(cache) = analista.cache
+                    && let Err(error) = cache.guardar(trabajo, &clip)
+                {
+                    log::warn!("{}: not cached: {error}", video.id);
+                }
                 archivo.anadir(clip).map_err(archivo_de("analisis.json"))?;
                 resumen.analizados += 1;
                 resumen.de_cache += 1;
@@ -357,7 +365,29 @@ mod analizar {
             escucha,
             mirada,
         };
-        serde_json::to_value(clip).map_err(|error| error.to_string())
+        let mut clip = serde_json::to_value(clip).map_err(|error| error.to_string())?;
+        nivelar(&mut clip, &video.ruta);
+        Ok(clip)
+    }
+
+    /// Adds the level of a take's voice to its entry, if it has none;
+    /// whether it did. One that cannot be measured is left as it sounds.
+    fn nivelar(clip: &mut Value, ruta: &Path) -> bool {
+        if clip.get("nivel").is_some() || clip["toma_candidata"] != true {
+            return false;
+        }
+        let voz: Vec<(f64, f64)> = serde_json::from_value(clip["voz"].clone()).unwrap_or_default();
+        match crate::Nivel::de_archivo(ruta, &voz) {
+            Ok(Some(nivel)) => {
+                clip["nivel"] = json(nivel);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                log::warn!("{}: no level: {error}", ruta.display());
+                false
+            }
+        }
     }
 }
 

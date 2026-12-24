@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::proveedores::Proveedor;
 
 /// The AIs that can plan, by the settings' name for each.
-pub const CEREBROS: [&str; 8] = [
+pub const CEREBROS: [&str; 9] = [
     "claude_code",
     "anthropic",
     "google",
@@ -17,12 +17,13 @@ pub const CEREBROS: [&str; 8] = [
     "deepseek",
     "codex",
     "gemini_cli",
+    "ollama",
     "manual",
 ];
 
 /// Who describes the clips to the planner: an API with its key, or a
 /// command-line AI on the subscription signed in, with none.
-pub const DESCRIPCIONES: [&str; 8] = [
+pub const DESCRIPCIONES: [&str; 9] = [
     "auto",
     "google",
     "anthropic",
@@ -30,6 +31,7 @@ pub const DESCRIPCIONES: [&str; 8] = [
     "codex",
     "gemini_cli",
     "claude_code",
+    "ollama",
     "ninguno",
 ];
 
@@ -131,6 +133,12 @@ impl Ia {
         )
     }
 
+    /// The plan is made on this computer and the team named nobody to take
+    /// over: nothing goes to the cloud behind its back.
+    pub fn solo_local(&self) -> bool {
+        self.cerebro.as_deref() == Some("ollama") && self.respaldo.is_none()
+    }
+
     /// The model chosen for `proveedor`, or its default.
     pub fn modelo(&self, proveedor: Proveedor) -> &str {
         self.modelos
@@ -149,6 +157,8 @@ impl Ia {
         };
         if let Some(respaldo) = &self.respaldo {
             poner("ia.respaldo".into(), respaldo.clone().into());
+        } else if self.solo_local() {
+            poner("ia.respaldo".into(), serde_json::json!([]));
         }
         for (proveedor, modelo) in &self.modelos {
             poner(format!("ia.{proveedor}.modelo"), modelo.clone().into());
@@ -185,6 +195,18 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn planning_on_this_computer_leaves_the_cloud_out_unless_it_is_asked_for() {
+        let mut ia = Ia {
+            cerebro: Some("ollama".into()),
+            ..Ia::default()
+        };
+        assert_eq!(ia.cambios()["ia.respaldo"], json!([]));
+        ia.respaldo = Some(vec!["google".into()]);
+        assert_eq!(ia.cambios()["ia.respaldo"], json!(["google"]));
+        assert!(!Ia::default().cambios().contains_key("ia.respaldo"));
+    }
 
     #[test]
     fn old_settings_keep_automatic_processing_and_explicit_choices_are_persisted() {

@@ -22,6 +22,8 @@
 #   ... -AgenteEnApi                 # el agente sigue con Gemini/Claude; Ollama solo instalado
 #   ... -VocesEuskera                # añadir la voz en euskera «Maider» al lector
 #   ... -SoloVoz                     # solo la voz en euskera (lo usa el botón de Ajustes)
+#   ... -SoloModelos -Comfy D:\ComfyUI -Paquetes utilidades,z_image
+#                                    # solo esos modelos, en un ComfyUI que ya tenías
 #
 # Komunta lo lanza también desde Ajustes › Montaje e IA › IA local, y lee
 # sus pasos (las líneas «==> ...») para enseñar el progreso.
@@ -38,7 +40,10 @@ param(
     [switch]$AgenteEnApi,
     [switch]$Amd,
     [switch]$VocesEuskera,
-    [switch]$SoloVoz
+    [switch]$SoloVoz,
+    [switch]$SoloModelos,
+    [string]$Comfy = "",
+    [string]$Paquetes = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,6 +75,40 @@ if ($SoloVoz) {
     & $uv run --no-project --python 3.13 --with onnx python (Join-Path $aqui "voz_euskera.py") --datos (Join-Path $env:LOCALAPPDATA "app.komunta.editor")
     if ($LASTEXITCODE -ne 0) { throw "la voz no se instaló" }
     Hecho "listo"
+    exit 0
+}
+
+# ── Solo los modelos que faltan, en un ComfyUI que ya había ─────────────
+# Nunca escribe encima de un archivo que esté, aunque mida otra cosa: es de
+# la persona. Baja a «.part» y le da su nombre al terminar.
+if ($SoloModelos) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Comfy "main.py"))) { throw "en «$Comfy» no hay ningún ComfyUI" }
+    foreach ($id in ($Paquetes.Split(",") | Where-Object { $_ })) {
+        $paquete = $config.paquetes.$id
+        if (-not $paquete) { throw "no hay paquete $id" }
+        Paso "Modelos: $($paquete.nombre) [$($paquete.licencia)]"
+        foreach ($modelo in $paquete.modelos) {
+            $destino = Join-Path (Join-Path $Comfy "models") $modelo.carpeta
+            $archivo = Join-Path $destino $modelo.archivo
+            if (Test-Path -LiteralPath $archivo) { Hecho "ya está: $($modelo.archivo)"; continue }
+            New-Item -ItemType Directory -Force -Path $destino | Out-Null
+            $parte = "$archivo.part"
+            $bajado = if (Test-Path -LiteralPath $parte) { (Get-Item -LiteralPath $parte).Length } else { 0 }
+            if (-not $modelo.bytes -or $bajado -ne [int64]$modelo.bytes) {
+                Write-Host "    bajando $($modelo.archivo)..."
+                & curl.exe -sS -L --fail --retry 5 --retry-delay 5 -C - -o $parte $modelo.url
+                if ($LASTEXITCODE -ne 0) { throw "no se pudo bajar $($modelo.url)" }
+            }
+            $bajado = (Get-Item -LiteralPath $parte).Length
+            if ($modelo.bytes -and $bajado -ne [int64]$modelo.bytes) {
+                Remove-Item -LiteralPath $parte
+                throw "$($modelo.archivo) llegó con $bajado bytes y debía tener $($modelo.bytes); vuelve a intentarlo"
+            }
+            Move-Item -LiteralPath $parte -Destination $archivo
+            Hecho "listo: $($modelo.archivo)"
+        }
+    }
+    Paso "Hecho"
     exit 0
 }
 

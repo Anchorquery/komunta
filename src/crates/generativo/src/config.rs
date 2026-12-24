@@ -121,6 +121,22 @@ impl Respaldo {
 }
 
 impl Config {
+    /// Apunta al ComfyUI que ya hay en `elegida`: su carpeta, o la que lo
+    /// contiene (la versión portátil). Lo arranca el `.bat` que haya a su
+    /// lado; sin ninguno, lo abre la persona.
+    pub fn usar_comfy(&mut self, elegida: &Path) -> Result<(), String> {
+        let carpeta = [elegida.to_path_buf(), elegida.join("ComfyUI")]
+            .into_iter()
+            .find(|c| c.join("main.py").is_file() && c.join("models").is_dir())
+            .ok_or_else(|| format!("en {} no hay ningún ComfyUI", elegida.display()))?;
+        self.comfy.arrancar = carpeta
+            .parent()
+            .and_then(arrancador)
+            .or_else(|| arrancador(&carpeta));
+        self.comfy.carpeta = Some(carpeta);
+        Ok(())
+    }
+
     /// Dónde está el archivo, con `datos` la carpeta de datos de Komunta.
     pub fn ruta(datos: &Path) -> PathBuf {
         std::env::var_os(VARIABLE)
@@ -175,9 +191,57 @@ impl Config {
     }
 }
 
+/// El script de `carpeta` que arranca ComfyUI: uno hecho a propósito para
+/// este equipo antes que los que trae la versión portátil, y nunca el de
+/// trabajar sin tarjeta si hay otro.
+fn arrancador(carpeta: &Path) -> Option<PathBuf> {
+    let extension = if cfg!(windows) { "bat" } else { "sh" };
+    let mut scripts: Vec<(u8, PathBuf)> = std::fs::read_dir(carpeta)
+        .ok()?
+        .flatten()
+        .map(|entrada| entrada.path())
+        .filter(|ruta| ruta.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)))
+        .filter(|ruta| {
+            std::fs::read(ruta).is_ok_and(|t| String::from_utf8_lossy(&t).contains("main.py"))
+        })
+        .map(|ruta| {
+            let nombre = ruta.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            let orden = match nombre.as_str() {
+                n if n.contains("cpu") => 3,
+                "run_nvidia_gpu.bat" => 1,
+                n if n.starts_with("run_") => 2,
+                _ => 0,
+            };
+            (orden, ruta)
+        })
+        .collect();
+    scripts.sort();
+    scripts.into_iter().next().map(|(_, ruta)| ruta)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_comfyui_already_there_is_found_with_what_starts_it() {
+        let raiz = std::env::temp_dir().join(format!("komunta-comfy-{}", std::process::id()));
+        std::fs::create_dir_all(raiz.join("ComfyUI/models")).unwrap();
+        std::fs::write(raiz.join("ComfyUI/main.py"), "").unwrap();
+        for bat in ["run_cpu.bat", "run_nvidia_gpu.bat", "iniciar.bat"] {
+            std::fs::write(raiz.join(bat), "python ComfyUI\\main.py").unwrap();
+        }
+        std::fs::write(raiz.join("actualizar.bat"), "git pull").unwrap();
+        let mut config = Config::default();
+        config.usar_comfy(&raiz).unwrap();
+        assert_eq!(config.comfy.carpeta, Some(raiz.join("ComfyUI")));
+        assert_eq!(config.comfy.arrancar, Some(raiz.join("iniciar.bat")));
+        config.usar_comfy(&raiz.join("ComfyUI")).unwrap();
+        assert_eq!(config.comfy.arrancar, Some(raiz.join("iniciar.bat")));
+        assert!(config.usar_comfy(&raiz.join("ComfyUI/models")).is_err());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
 
     #[test]
     fn no_file_is_every_default() {

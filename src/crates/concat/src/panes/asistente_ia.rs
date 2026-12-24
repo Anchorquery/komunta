@@ -12,7 +12,7 @@ use montaje::llavero::{self, LlaveroSistema};
 
 use concat_host::AppDirs;
 
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::panes::montaje::{datos_de, env_viejo_de};
 use crate::prefs::Preferences;
 use crate::studio::Studio;
@@ -55,6 +55,22 @@ pub fn modelos(studio: &Studio) -> Vec<String> {
         return vec![local];
     }
     cuenta(&studio.prefs).map_or_else(|_| Vec::new(), |(proveedor, _)| modelos_de(&studio.host.dirs, &studio.prefs, proveedor))
+}
+
+/// Which AI answers in the chat as things stand, in a sentence for
+/// Settings: what [`proveedor`] would pick, `con_clave` saying which
+/// providers have a key.
+pub fn ahora(studio: &Studio, con_clave: impl Fn(montaje::Proveedor) -> bool) -> String {
+    if let Some(local) = modelo_local_en(&studio.host.dirs.data) {
+        return tf("montaje.chatNowLocal", &[&local.trim_start_matches("ollama::")]);
+    }
+    let elegido = elegido(&studio.prefs.montaje.ia);
+    let proveedor = if con_clave(elegido) { elegido } else { montaje::Proveedor::Google };
+    if !con_clave(proveedor) {
+        return t("asistente.noKey");
+    }
+    let modelos = primero(modelos_de(&studio.host.dirs, &studio.prefs, proveedor), &studio.prefs.asistente.model);
+    tf("montaje.chatNow", &[&proveedor.nombre(), &modelos.first().cloned().unwrap_or_default()])
 }
 
 /// The model of Ollama the agent talks to, when `ia-local.json` (written

@@ -26,6 +26,8 @@ pub struct Guardia {
     pub bloqueadas: BTreeSet<String>,
     limites: Limites,
     inicio: Instant,
+    /// Time that is not the AI's: see [`Guardia::no_contar`].
+    aparte: Duration,
 }
 
 /// How far a turn may go.
@@ -33,7 +35,8 @@ pub struct Guardia {
 pub struct Limites {
     /// Times the AI is asked.
     pub pasos: usize,
-    /// Time from the person's words.
+    /// Time from the person's words, but for what [`Guardia::no_contar`]
+    /// leaves out.
     pub tiempo: Duration,
 }
 
@@ -66,13 +69,21 @@ impl Guardia {
             bloqueadas: BTreeSet::new(),
             limites,
             inicio: Instant::now(),
+            aparte: Duration::ZERO,
         }
+    }
+
+    /// Leaves `tiempo` out of the turn's: what the person took to approve
+    /// a call, what a tool took to run - a video generated on this machine
+    /// takes many minutes, and the AI still has to place it.
+    pub fn no_contar(&mut self, tiempo: Duration) {
+        self.aparte += tiempo;
     }
 
     /// What step `paso` (from 0) may use.
     pub fn margen(&self, paso: usize) -> Margen {
         let quedan = self.limites.pasos.saturating_sub(paso);
-        let tiempo = self.inicio.elapsed().as_secs_f64() / self.limites.tiempo.as_secs_f64();
+        let tiempo = self.inicio.elapsed().saturating_sub(self.aparte).as_secs_f64() / self.limites.tiempo.as_secs_f64();
         if quedan <= 1 || tiempo >= 0.85 {
             Margen::Cerrar
         } else if quedan <= 3 || tiempo >= 0.7 {

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Komunikia -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITULO__</title>
+<style>
+:root { --fondo:#f6f6f4; --caja:#fff; --texto:#1d1d1b; --suave:#63635e; --linea:#d9d9d3; --si:#1c7a45; --no:#b3341f; --marca:#2450a6; }
+@media (prefers-color-scheme: dark) { :root { --fondo:#181817; --caja:#232322; --texto:#f0f0ec; --suave:#a9a9a2; --linea:#3c3c39; --si:#58c388; --no:#f08a75; --marca:#8fb0f5; } }
+* { box-sizing:border-box; }
+body { margin:0; padding:24px 24px 96px; background:var(--fondo); color:var(--texto); font:16px/1.45 system-ui, sans-serif; }
+h1 { font-size:24px; margin:0 0 4px; } h2 { font-size:18px; margin:0 0 8px; } h3 { font-size:15px; margin:16px 0 6px; }
+p { margin:0 0 16px; max-width:70ch; color:var(--suave); }
+.videos { display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:20px; align-items:start; }
+.video, .final { background:var(--caja); border:1px solid var(--linea); border-radius:10px; padding:14px; }
+video { display:block; width:100%; max-height:62vh; background:#000; border-radius:6px; }
+.fila { display:flex; flex-wrap:wrap; gap:6px; }
+button { font:inherit; font-size:15px; min-height:36px; padding:4px 12px; color:var(--texto); background:transparent; border:1px solid var(--linea); border-radius:7px; cursor:pointer; }
+button:hover { border-color:var(--texto); } button:focus-visible, textarea:focus-visible { outline:2px solid var(--marca); outline-offset:2px; }
+button[aria-pressed=true] { color:var(--caja); background:var(--marca); border-color:var(--marca); }
+button.si[aria-pressed=true] { background:var(--si); border-color:var(--si); } button.no[aria-pressed=true] { background:var(--no); border-color:var(--no); }
+ol { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto; border-top:1px solid var(--linea); }
+li { display:grid; grid-template-columns:auto 1fr auto; gap:8px; align-items:center; padding:6px 2px; border-bottom:1px solid var(--linea); }
+li.ahora { background:color-mix(in srgb, var(--marca) 14%, transparent); }
+li span { font-size:14px; } .ir { font-variant-numeric:tabular-nums; }
+textarea { width:100%; min-height:64px; font:inherit; color:inherit; background:transparent; border:1px solid var(--linea); border-radius:7px; padding:8px; }
+.final { margin-top:20px; } .guardar { margin-top:16px; } #aviso { color:var(--suave); margin-left:8px; }
+</style>
+</head>
+<body>
+<h1>__TITULO__</h1>
+<p>Son montajes distintos del mismo material, en orden al azar. Míralos enteros y responde. Lo que marques se queda guardado en este navegador; al acabar, pulsa «Descargar mis respuestas» y envía el archivo.</p>
+<main class="videos" id="videos"></main>
+<section class="final">
+  <h2>¿Cuál es el mejor?</h2><div class="fila" id="mejor"></div>
+  <h3>¿Y el peor?</h3><div class="fila" id="peor"></div>
+  <h3><label for="porque">¿Por qué?</label></h3><textarea id="porque"></textarea>
+  <div class="guardar"><button id="bajar">Descargar mis respuestas</button><span id="aviso" role="status"></span></div>
+</section>
+<script id="datos" type="application/json">__DATOS__</script>
+<script>
+const datos = JSON.parse(document.getElementById("datos").textContent);
+const llave = "banco:" + datos.titulo;
+let notas = {};
+try { notas = JSON.parse(localStorage.getItem(llave)) || {}; } catch { /* sin guardar, la página sirve igual */ }
+notas.videos ||= {};
+const guardar = () => { try { localStorage.setItem(llave, JSON.stringify(notas)); } catch { /* ídem */ } };
+const nuevo = (tipo, props = {}, ...hijos) => { const e = Object.assign(document.createElement(tipo), props); e.append(...hijos); return e; };
+
+// Botones de los que solo queda uno marcado; pulsar el marcado lo quita.
+function opciones(donde, lista, leer, poner, nombre) {
+  donde.setAttribute("role", "group"); donde.setAttribute("aria-label", nombre);
+  const botones = lista.map(([valor, texto, clase = "", etiqueta = texto]) => {
+    const b = nuevo("button", { type: "button", textContent: texto, className: clase, title: etiqueta });
+    b.setAttribute("aria-label", etiqueta);
+    b.onclick = () => { poner(leer() === valor ? null : valor); guardar(); pintar(); };
+    return [b, valor];
+  });
+  const pintar = () => botones.forEach(([b, v]) => b.setAttribute("aria-pressed", leer() === v));
+  donde.append(...botones.map(([b]) => b)); pintar();
+  return donde;
+}
+const hora = t => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+
+for (const v of datos.videos) {
+  const mio = notas.videos[v.letra] ||= {}; mio.planos ||= {};
+  const cine = nuevo("video", { src: v.archivo, controls: true, preload: "metadata", playsInline: true });
+  cine.onplay = () => document.querySelectorAll("video").forEach(o => o !== cine && o.pause());
+  const lista = nuevo("ol");
+  const filas = v.planos.map((p, i) => {
+    const ir = nuevo("button", { type: "button", className: "ir", textContent: hora(p.t), title: "Ver este plano" });
+    ir.onclick = () => { cine.currentTime = Math.max(0, p.t - 1); cine.play(); };
+    const nota = opciones(nuevo("div", { className: "fila" }), [["si", "✓", "si", "Encaja"], ["no", "✗", "no", "No encaja"]],
+      () => mio.planos[i] ?? null, x => { if (x) mio.planos[i] = x; else delete mio.planos[i]; }, "Plano de " + hora(p.t));
+    const fila = nuevo("li", {}, ir, nuevo("span", { textContent: p.frase ? "«" + p.frase + "»" : "(sin voz)" }), nota);
+    lista.append(fila); return fila;
+  });
+  cine.ontimeupdate = () => filas.forEach((f, i) => f.classList.toggle("ahora", cine.currentTime >= v.planos[i].t && cine.currentTime < v.planos[i].fin));
+  const texto = nuevo("textarea", { value: mio.nota || "", placeholder: "Qué cambiarías" });
+  texto.setAttribute("aria-label", "Qué cambiarías del vídeo " + v.letra);
+  texto.oninput = () => { mio.nota = texto.value; guardar(); };
+  document.getElementById("videos").append(nuevo("section", { className: "video" },
+    nuevo("h2", { textContent: "Vídeo " + v.letra }), cine,
+    nuevo("h3", { textContent: "¿Lo publicarías?" }),
+    opciones(nuevo("div", { className: "fila" }), [["si", "Sí"], ["retoques", "Con retoques"], ["no", "No"]], () => mio.publicar ?? null, x => mio.publicar = x, "¿Lo publicarías? Vídeo " + v.letra),
+    nuevo("h3", { textContent: "¿Cada plano encaja con lo que se dice?" }), lista,
+    nuevo("h3", { textContent: "Qué cambiarías" }), texto));
+}
+for (const cual of ["mejor", "peor"])
+  opciones(document.getElementById(cual), datos.videos.map(v => [v.letra, "Vídeo " + v.letra]), () => notas[cual] ?? null, x => notas[cual] = x, cual);
+const porque = document.getElementById("porque");
+porque.value = notas.porque || ""; porque.oninput = () => { notas.porque = porque.value; guardar(); };
+document.getElementById("bajar").onclick = () => {
+  const completo = { titulo: datos.titulo, fecha: new Date().toISOString(), ...notas,
+    videos: Object.fromEntries(datos.videos.map(v => [v.letra, { ...notas.videos[v.letra], planos: v.planos.map((p, i) => ({ ...p, nota: notas.videos[v.letra].planos[i] ?? null })) }])) };
+  const enlace = nuevo("a", { href: URL.createObjectURL(new Blob([JSON.stringify(completo, null, 1)], { type: "application/json" })), download: "respuestas " + datos.titulo.replace(/[^\p{L}\p{N} ]/gu, "") + ".json" });
+  enlace.click(); setTimeout(() => URL.revokeObjectURL(enlace.href), 10000);
+  document.getElementById("aviso").textContent = "Descargado: envía ese archivo.";
+};
+</script>
+</body>
+</html>

@@ -75,6 +75,7 @@ pub fn compactar(
     conversacion: &mut Conversacion,
     proveedor: &mut dyn Proveedor,
     umbral: usize,
+    parar: &dyn Fn() -> bool,
 ) -> Result<bool, String> {
     if estimar(conversacion) <= umbral {
         return Ok(false);
@@ -89,6 +90,8 @@ pub fn compactar(
         mensajes: &pedido,
         herramientas: &[],
         modo: Modo::Ninguna,
+        parar,
+        avisar: &|_| {},
     })?;
     let resumen = respuesta.texto();
     if resumen.trim().is_empty() {
@@ -254,7 +257,7 @@ mod tests {
             pedidos: Vec::new(),
             respuesta: Ok("nada".into()),
         };
-        assert_eq!(compactar(&mut conversacion, &mut ia, usize::MAX), Ok(false));
+        assert_eq!(compactar(&mut conversacion, &mut ia, usize::MAX, &|| false), Ok(false));
         assert!(ia.pedidos.is_empty());
         assert_eq!(conversacion, self::conversacion());
     }
@@ -267,7 +270,7 @@ mod tests {
             respuesta: Ok("Se cortó el clip c1 a 2 s.".into()),
         };
         let antes = estimar(&conversacion);
-        assert_eq!(compactar(&mut conversacion, &mut ia, 10), Ok(true));
+        assert_eq!(compactar(&mut conversacion, &mut ia, 10, &|| false), Ok(true));
         // The last two turns are kept whole, the first is in the summary.
         assert_eq!(conversacion.mensajes.len(), 4);
         assert_eq!(conversacion.mensajes[0].rol, Rol::Usuario);
@@ -291,7 +294,7 @@ mod tests {
             pedidos: Vec::new(),
             respuesta: Err("503".into()),
         };
-        assert!(compactar(&mut conversacion, &mut ia, 10).is_err());
+        assert!(compactar(&mut conversacion, &mut ia, 10, &|| false).is_err());
         assert_eq!(conversacion, self::conversacion());
     }
 
@@ -303,7 +306,7 @@ mod tests {
             pedidos: Vec::new(),
             respuesta: Ok("nada".into()),
         };
-        assert_eq!(compactar(&mut conversacion, &mut ia, 0), Ok(false));
+        assert_eq!(compactar(&mut conversacion, &mut ia, 0, &|| false), Ok(false));
         assert!(ia.pedidos.is_empty());
     }
 

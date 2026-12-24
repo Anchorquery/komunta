@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use super::asistente_carpeta as carpeta;
 use super::asistente_catalogo::{self as catalogo, quita_muchos};
+use super::asistente_exportar as exportar;
 use super::asistente_generativo as generativa;
 use super::asistente_guion as guion;
 use super::asistente_montaje as montaje;
@@ -281,8 +282,8 @@ impl Herramientas {
 }
 
 /// The window's own tools, the MCP server's aside: the recipes, a whole
-/// folder brought in, the script and montage with AI. `ver_fotograma` stays out: an outside agent
-/// has `preview_frame`.
+/// folder brought in, the script and montage with AI, the export. `ver_fotograma` stays out: an
+/// outside agent has `preview_frame`.
 fn propias() -> Vec<Herramienta> {
     let mut propias = recetas::herramientas();
     propias.retain(|herramienta| herramienta.nombre != recetas::VER_FOTOGRAMA);
@@ -291,6 +292,7 @@ fn propias() -> Vec<Herramienta> {
     propias.extend(guion::herramientas());
     propias.extend(montaje::herramientas());
     propias.extend(generativa::herramientas());
+    propias.extend(exportar::herramientas());
     propias
 }
 
@@ -357,12 +359,17 @@ impl Ejecutor for Herramientas {
         todas.extend(guion::herramientas());
         todas.extend(montaje::herramientas());
         todas.extend(generativa::herramientas());
+        todas.extend(exportar::herramientas());
         todas
     }
 
     /// The clips a call names exist on the timeline: a wrong id is told to
-    /// the AI before anything runs or is put to the person.
-    fn comprobar(&mut self, _nombre: &str, argumentos: &Value) -> Result<(), String> {
+    /// the AI before anything runs or is put to the person. So is an
+    /// export that could not start.
+    fn comprobar(&mut self, nombre: &str, argumentos: &Value) -> Result<(), String> {
+        if exportar::es_de_exportar(nombre) {
+            return exportar::comprobar(&self.vivo, argumentos);
+        }
         let nombrados = ids_de_clips(argumentos);
         if nombrados.is_empty() {
             return Ok(());
@@ -385,6 +392,7 @@ impl Ejecutor for Herramientas {
             .or_else(|| carpeta::detalle(nombre, argumentos))
             .or_else(|| generativa::detalle(nombre, argumentos))
             .or_else(|| stickers::detalle(nombre, argumentos))
+            .or_else(|| exportar::detalle(&self.vivo, nombre, argumentos))
             .unwrap_or_else(|| detalle(nombre, argumentos))
     }
 
@@ -407,6 +415,9 @@ impl Ejecutor for Herramientas {
         if generativa::es_generativa(nombre) {
             return generativa::ejecutar(&mut self.vivo, &self.ruta, nombre, &argumentos, &self.parada);
         }
+        if exportar::es_de_exportar(nombre) {
+            return exportar::ejecutar(&self.vivo, &argumentos, &self.parada);
+        }
         if catalogo::ofrecida(nombre).is_none() {
             return Salida::mal(Tipo::Error, format!("no hay ninguna herramienta «{nombre}»"));
         }
@@ -421,6 +432,10 @@ fn detalle(nombre: &str, argumentos: &Value) -> String {
             let ids = ids_de_clips(argumentos);
             crate::i18n::tf("asistente.approve.remove", &[&ids.len(), &ids.join(", ")])
         }
+        "edit_apply" => match solo_quita(&argumentos["command"]) {
+            Some(ids) => crate::i18n::tf("asistente.approve.remove", &[&ids.len(), &ids.join(", ")]),
+            None => format!("{nombre} {argumentos}"),
+        },
         "media_import" => crate::i18n::tf(
             "asistente.approve.import",
             &[&argumentos["file"].as_str().unwrap_or_default()],
@@ -430,6 +445,19 @@ fn detalle(nombre: &str, argumentos: &Value) -> String {
             &[&argumentos["video"]["width"], &argumentos["video"]["height"]],
         ),
         otra => format!("{otra} {argumentos}"),
+    }
+}
+
+/// The clips a raw command removes, when removing clips is all it does: one
+/// that does more is shown to the person whole.
+fn solo_quita(comando: &Value) -> Option<Vec<String>> {
+    match comando["op"].as_str()? {
+        "removeClips" => Some(ids_de_clips(comando)),
+        "batch" => {
+            let partes: Option<Vec<_>> = comando["commands"].as_array()?.iter().map(solo_quita).collect();
+            partes.map(|partes| partes.concat())
+        }
+        _ => None,
     }
 }
 
@@ -477,10 +505,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_outside_agent_gets_montage_script_and_folder_but_no_second_frame_tool() {
+    fn an_outside_agent_gets_montage_script_folder_and_export_but_no_second_frame_tool() {
         let propias = propias_para_mcp();
         let nombres: Vec<&str> = propias.iter().filter_map(|h| h["name"].as_str()).collect();
-        for nombre in [montaje::LANZAR, carpeta::IMPORTAR, "guion_leer", "zoom_en", generativa::VIDEO] {
+        for nombre in [montaje::LANZAR, carpeta::IMPORTAR, "guion_leer", "zoom_en", generativa::VIDEO, exportar::EXPORTAR] {
             assert!(nombres.contains(&nombre), "{nombre} is missing");
         }
         assert!(!nombres.contains(&recetas::VER_FOTOGRAMA), "preview_frame does that");
@@ -514,6 +542,15 @@ mod tests {
             ["c3"]
         );
         assert!(ids_de_clips(&json!({"time": 1})).is_empty());
+    }
+
+    #[test]
+    fn a_raw_command_is_told_as_a_removal_only_when_it_is_nothing_else() {
+        let quita = json!({"op": "removeClips", "clipIds": ["c1", "c2"]});
+        let lote = json!({"op": "batch", "commands": [quita, {"op": "removeClips", "clipIds": ["c3"]}]});
+        assert_eq!(solo_quita(&lote).unwrap(), ["c1", "c2", "c3"]);
+        let mezcla = json!({"op": "batch", "commands": [quita, {"op": "addTrack"}]});
+        assert_eq!(solo_quita(&mezcla), None);
     }
 
     #[test]

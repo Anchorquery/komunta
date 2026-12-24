@@ -14,6 +14,7 @@ pub mod cerebro;
 pub mod clis;
 pub mod deepseek;
 pub mod google;
+pub mod ollama;
 pub mod openai;
 pub mod pedido;
 pub mod proceso;

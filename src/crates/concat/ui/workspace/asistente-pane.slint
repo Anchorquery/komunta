@@ -81,6 +81,8 @@ export global AsistentePanel {
     in property <int> agent;
     /// The choices under the field, for that agent.
     in property <[AsistenteOpcionData]> options;
+    /// What brings a file, spends or removes a lot waits for a yes.
+    in property <bool> asks;
     /// Dictation: 0 ready, 1 recording, 2 transcribing.
     in property <int> dictation;
     /// The last take's words, and their number: each joins the field once.
@@ -99,6 +101,8 @@ export global AsistentePanel {
     callback agent-chosen(index: int);
     /// The choice at `option` set to its value at `value`.
     callback option-chosen(option: int, value: int);
+    /// Whether calls ask first from now on, whichever agent answers.
+    callback asks-chosen(asks: bool);
     /// The microphone button: a take begun, or ended and transcribed.
     callback dictate();
 }
@@ -734,6 +738,7 @@ component Dictar inherits Rectangle {
 component Composer inherits Rectangle {
     in property <bool> busy;
     in property <[AsistenteOpcionData]> opciones;
+    in property <bool> pide;
     in property <int> dictado;
     in property <string> dictated;
     in property <int> dictated-serial;
@@ -741,6 +746,7 @@ component Composer inherits Rectangle {
     callback send(text: string);
     callback stop();
     callback chose(option: int, value: int);
+    callback chose-asks(asks: bool);
     callback dictate();
 
     // A take's words join what is already written.
@@ -820,6 +826,22 @@ component Composer inherits Rectangle {
 
         HorizontalLayout {
             spacing: 2px;
+
+            // Whether it asks first: an open lock, or a shut one. Not held
+            // back by a turn: it can be told to ask from here on.
+            Select {
+                flat: true;
+                snug: true;
+                follows: true;
+                height: 26px;
+                min-width: 44px;
+                max-width: self.natural-width;
+                horizontal-stretch: 0;
+                icons: [Glyph.unlock, Glyph.lock];
+                options: [I18n.t("asistente.asks.never"), I18n.t("asistente.asks.first")];
+                current: root.pide ? 1 : 0;
+                changed(valor) => { root.chose-asks(valor == 1); }
+            }
 
             for opcion[indice] in root.opciones: Select {
                 flat: true;
@@ -980,6 +1002,8 @@ export component AsistentePane inherits Pane {
             send(text) => { AsistentePanel.send(text); }
             stop => { AsistentePanel.stop(); }
             chose(option, value) => { AsistentePanel.option-chosen(option, value); }
+            pide: AsistentePanel.asks;
+            chose-asks(asks) => { AsistentePanel.asks-chosen(asks); }
             dictado: AsistentePanel.dictation;
             dictated: AsistentePanel.dictated;
             dictated-serial: AsistentePanel.dictated-serial;

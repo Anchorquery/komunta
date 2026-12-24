@@ -893,6 +893,8 @@ pub struct Studio {
     pub start: crate::panes::start::StartPane,
     /// Komunta's montage with AI: the "Armar montaje" wizard and the run.
     pub montaje: crate::panes::montaje::MontajePane,
+    /// Komunta's "Generate with AI" sheet and its job.
+    pub generar: crate::panes::generar::GenerarPane,
     /// Komunta's Montaje pane: the montage's script.
     pub guion: crate::panes::guion::GuionPane,
     pub asistente: crate::panes::asistente::AsistentePane,
@@ -2219,6 +2221,7 @@ impl Studio {
             on_start: true,
             start,
             montaje: Default::default(),
+            generar: Default::default(),
             guion: Default::default(),
             asistente: Default::default(),
             recents,
@@ -8102,6 +8105,8 @@ impl Studio {
                 // Komunta: a montage opens with its script where the
                 // library was, unless the script is already up.
                 self.guion.load(std::path::Path::new(&info.path));
+                // Komunta: and with what was said to the agent about it.
+                self.asistente.recuperar(std::path::Path::new(&info.path));
                 self.guion.open_guide_once(self.prefs.montaje.guia_vista);
                 if self.guion.linked() && !self.dock.contains(PaneKind::Guion) {
                     self.dock.replace(PaneKind::Media, PaneKind::Guion);
@@ -8402,6 +8407,11 @@ impl Studio {
                 let mut pane = std::mem::take(&mut self.montaje);
                 pane.update(msg, self);
                 self.montaje = pane;
+            }
+            crate::panes::Msg::Generar(msg) => {
+                let mut pane = std::mem::take(&mut self.generar);
+                pane.update(msg, self);
+                self.generar = pane;
             }
             crate::panes::Msg::Guion(msg) => {
                 let mut pane = std::mem::take(&mut self.guion);
@@ -10675,6 +10685,7 @@ impl Studio {
         app.set_start(self.start.data());
         app.set_montaje(self.montaje.data(self));
         app.set_plantilla(self.montaje.plantilla.data());
+        app.set_generar(self.generar.data());
         app.set_montaje_settings(self.montaje.settings_data(self));
         self.guion.publish(app);
         self.asistente.publish(app);

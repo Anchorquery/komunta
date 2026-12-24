@@ -34,6 +34,8 @@ pub mod material;
 #[cfg(feature = "imagen")]
 pub mod mirada;
 pub mod musica;
+#[cfg(feature = "escucha")]
+pub mod nivel;
 pub mod palabras;
 pub mod recorte;
 pub mod ruido;
@@ -46,6 +48,8 @@ pub mod voz;
 pub use idioma::{Idioma, Reparto, Tramo};
 pub use inventario::Inventario;
 pub use musica::Ritmo;
+#[cfg(feature = "escucha")]
+pub use nivel::Nivel;
 pub use palabras::{Palabra, PalabraOida};
 pub use ruido::Ruido;
 pub use tokens::TokenOido;

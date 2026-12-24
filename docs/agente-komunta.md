@@ -29,7 +29,9 @@ crates/animacion            recetas de animación puras: Clip/llaves → Command
 crates/concat/src/panes/
   asistente_vivo.rs         el Ejecutor: todas las de concat-mcp + las nuevas
   asistente.rs              el panel: plan, pasos, tarjeta de aprobación, Parar
-  asistente_ia.rs           qué IA: la del montaje si va por API y tiene clave
+  asistente_ia.rs           qué IA: Ollama si ia-local.json lo dice; si no, la
+                            del montaje si va por API y tiene clave
+  asistente_generativo.rs   la familia generativa: ComfyUI, Google y la voz
   asistente_externo.rs      qué agente externo y cómo se arranca
 crates/concat/src/en_vivo.rs   el modo en vivo del lado de la ventana
 crates/concat-api/src/live.rs  el modo en vivo del lado de la API
@@ -44,7 +46,9 @@ de Rust los da hechos sin imponer su forma. Lo demás va por estándares:
 
 - **Modelos: `genai` 0.7** detrás de `Proveedor`. Más de 35 adaptadores;
   el agente habla con la IA con la que planifica el montaje (`ia.cerebro`:
-  anthropic, openai) si tiene su clave, y con Gemini si no. Gemini sigue
+  anthropic, openai, deepseek) si tiene su clave, y con Gemini si no; con
+  `agente_local` en `ia-local.json`, con Ollama
+  ([ia-local.md](ia-local.md)). Gemini sigue
   con su adaptador propio: respuestas de función con imagen, `VALIDATED`,
   `allowedFunctionNames`, `thinkingLevel` y la cuota. Como genai solo
   admite texto en un resultado de herramienta, la imagen de `ver_fotograma`
@@ -55,7 +59,8 @@ de Rust los da hechos sin imponer su forma. Lo demás va por estándares:
   se hace en la sesión de la ventana, una llamada = un paso de deshacer, el
   fotograma sale del monitor de la ventana. Guardar, cerrar y exportar
   siguen siendo de la persona. Lo que no se deshace en el sitio (cambiar el
-  tamaño del vídeo, importar, quitar más de 3 clips) se pregunta en el
+  tamaño del vídeo, importar, quitar más de 3 clips, también con
+  `edit_apply`) se pregunta en el
   panel, llame quien llame.
 - **Agentes: ACP** (`agent-client-protocol` 5.2, protocolo v1, sin tokio).
   El panel puede tener a otro agente en vez del propio (Ajustes >
@@ -110,18 +115,30 @@ de Rust los da hechos sin imponer su forma. Lo demás va por estándares:
    todas las respuestas del paso.
 5. El turno acaba cuando el modelo responde sin llamadas (o con palabras
    junto a ediciones que salieron bien y nada que leer), cuando la persona
-   pulsa Parar (las llamadas pendientes vuelven `cancelado`) o al agotar
+   pulsa Parar (las llamadas pendientes vuelven `cancelado`, y la petición
+   a la IA que esté en camino se abandona sin contar como fallo) o al agotar
    el presupuesto. Todo lo editado en el turno es un solo Ctrl+Z.
 
 ## Clases de efecto y aprobación
+
+**De serie no se pide permiso**: cada pregunta se contesta sola con un sí, sea
+del agente propio, de uno externo o de un programa que entra por el modo en
+vivo, y queda en el registro. Con Parar pulsado es un no. El candado bajo el
+campo del chat (también en Ajustes › Montaje e IA) vuelve a enseñar la
+tarjeta, incluso a mitad de un turno, y entonces rige esta tabla:
 
 | Clase | Ejemplos | Aprobación | MCP |
 |---|---|---|---|
 | `lectura` | `timeline_read`, `ver_fotograma`, `effects_list` | nunca | `readOnlyHint` |
 | `edicion` | recortar, mover, keyframes, efectos, títulos | nunca: se deshace con Ctrl+Z | — |
-| `destructiva` | quitar varios clips, cambiar fotograma del proyecto | siempre | `destructiveHint` |
+| `destructiva` | quitar más de 3 clips, cambiar fotograma del proyecto | siempre | `destructiveHint` |
 | `gasto` | sticker con Nano Banana, B-roll con IA | siempre, con el coste estimado | `openWorldHint` |
-| `archivo` | importar medios | siempre | — |
+| `archivo` | importar medios, generar vídeo, imagen o voz | siempre; con Google, la tarjeta dice que cuesta | — |
+
+`edit_apply` pregunta igual que la herramienta que haría lo mismo: si quita
+más de 3 clips, contando los de un lote, o si borra una pista, una línea de
+tiempo o un medio, o cambia el fotograma. La tarjeta enseña los clips que
+quita o, si hace algo más, el comando entero.
 
 Cada herramienta dice además si es `idempotente` (repetirla es seguro).
 La política vive en el arnés, no en el prompt: el prompt solo la explica.
@@ -135,8 +152,12 @@ La política vive en el arnés, no en el prompt: el prompt solo la explica.
 - **Pasos**: hasta 30 por turno; quedan 3 → solo lectura; queda 1 → sin
   herramientas, para cerrar.
 - **Tiempo**: al 70 % de 5 minutos, solo lectura; al 85 %, sin herramientas.
+  Cuenta el tiempo de la IA: no el que tarda la persona en contestar a un
+  permiso ni el que tarda una herramienta (generar un vídeo son minutos).
 - **Parar**: una bandera que la ventana levanta; se mira antes de cada paso,
-  de cada herramienta y tras cada aprobación.
+  de cada herramienta y tras cada aprobación, y cada 0,1 s mientras se espera
+  a la IA o a un reintento. La llamada a Gemini que se deja acaba sola en su
+  hilo, sin que nadie la escuche; las de genai se cierran.
 
 ## Proveedor (Gemini)
 
@@ -190,6 +211,15 @@ hay guion, montaje, carpeta, stickers ni caras. `concat
 --doradas-desde-traza <trazas.jsonl> <carpeta>` saca el esqueleto de una
 tarea por cada turno bueno de las trazas.
 
+**Banco de clips** (`scripts/banco_clips.py`): no prueba al agente, sino lo que
+hay debajo. Con una carpeta de clips tuyos en castellano y euskera
+(`<clips>/es`, `<clips>/eu`), pasa el análisis y un montaje con un plan fijo,
+sin IA, y escribe `informe.md` e `informe.json`: palabras transcritas frente a
+un texto de referencia si lo hay, duración, subtítulos y solapes, volumen por
+toma y tiempos. `--comparar <informe.json>` lo enfrenta a otro anterior. No trae
+clips: sin ellos acaba con error, y lo que no puede medir lo dice. La forma de
+las carpetas y las opciones, en `python scripts/banco_clips.py --help`.
+
 ## El panel
 
 Como los paneles de agente de Zed, VS Code y Claude: el campo abajo del
@@ -233,8 +263,11 @@ prompt pide escribir el plan primero.
   `guion_versiones`, `guion_volver`, `guion_aplicar`.
 - `generativa` ([ia-local.md](ia-local.md)): `ia_local_estado`, `generar_video`,
   `generar_imagen`, `ampliar_resolucion`, `interpolar_fotogramas`,
-  `quitar_fondo_imagen`. ComfyUI en local, Google de respaldo; todas menos el
-  estado piden permiso, porque traen un archivo al proyecto.
+  `quitar_fondo_imagen`, `voz_en_off`. Todo en este ordenador: ComfyUI y, para
+  la voz, el lector de Komunta (es, eu, en). Google solo hace vídeo e imagen,
+  y solo si la llamada lleva `motor: "google"`: si lo local falla, el error lo
+  sugiere pero no se cambia solo, porque cuesta dinero. Todas menos el estado
+  piden permiso, porque traen un archivo al proyecto.
 - `montaje` (fase F4): `montaje_estado`, `montaje_opciones` (recetas y kits
   de marca), `montaje_lanzar` (gasto: rehace el montaje o lo hace con un
   material), `montaje_cancelar`.
@@ -251,6 +284,20 @@ el montaje arranca al acabar el turno.
 `foto_parallax` (la receta `parallax_foto`) y los stickers ya están;
 `seguir_cara` también (YuNet sobre el fotograma compuesto, cada 0,2 s). Abrir, guardar o crear proyectos, las plantillas (hacen proyectos
 nuevos) y exportar no se dan al agente: son de la persona.
+
+## El buzón y la cuota de Gemini
+
+El buzón (`concat --buzon <carpeta>`) monta sin ventana y sin el agente. Si
+planifica con Gemini y se acaba la cuota diaria gratuita, la carpeta no queda
+en error: espera y se reintenta sola.
+
+- Su `estado.json` pasa a `esperando_cuota`, con el `motivo` en una frase y la
+  fecha del próximo intento en `reanudar`. Como está en el disco, reiniciar no
+  la pierde.
+- Se reintenta cuando se renueva la cuota, y nunca antes de 15 minutos. Si
+  sigue agotada, ese mínimo se dobla en cada intento seguido, hasta 6 horas.
+- Para probar antes, se vuelve a guardar `pedido.txt`.
+- Los demás errores siguen siendo definitivos hasta que se guarda `pedido.txt`.
 
 ## Recetas de animación (`crates/animacion`)
 

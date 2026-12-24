@@ -15,17 +15,20 @@
 //! first call of each step signed, a call an older model made carrying the
 //! value that stands for a signature; no temperature.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use analisis::descripcion::cuota::Cuota;
-use analisis::descripcion::google::{self, Fallo, Ritmo, con_ritmo};
+use analisis::descripcion::google::{self, ErrorGemini, Fallo, Ritmo, con_ritmo};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 
 use crate::conversacion::{Mensaje, Parte, Rol};
 use crate::herramienta::{Herramienta, Imagen};
-use crate::proveedor::{Esfuerzo, Modo, Pedido, Proveedor};
+use crate::proveedor::{Esfuerzo, Evento, Modo, PARADO, Pedido, Proveedor, VISTAZO};
 
 /// How long one answer may take before the model counts as silent and
 /// the next is asked. A chat answer with little thinking takes seconds; a
@@ -38,6 +41,31 @@ const ESPERA: Duration = Duration::from_secs(30);
 /// 503 - 12 s, 71 s, 244 s in November 2026 - and the person is looking at
 /// «Pensando…» meanwhile: past this the next model is asked.
 const PLAZO: Duration = Duration::from_secs(45);
+
+/// How long a model that failed is asked after the others. Each step of a
+/// turn is a call: without this, every one of them would begin by waiting
+/// for the model that is down.
+const CASTIGO: Duration = Duration::from_secs(5 * 60);
+
+/// The models that failed lately, and when: for the whole program, as each
+/// turn makes a [`Gemini`] of its own.
+static CAIDOS: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+fn caidos() -> MutexGuard<'static, BTreeMap<String, Instant>> {
+    CAIDOS.lock().unwrap_or_else(|envenenado| envenenado.into_inner())
+}
+
+/// `modelos` in their order, those in `caidos` within [`CASTIGO`] last.
+fn en_pie_primero(modelos: &[String], caidos: &BTreeMap<String, Instant>, ahora: Instant) -> Vec<String> {
+    let caido = |modelo: &String| {
+        caidos
+            .get(modelo)
+            .is_some_and(|cuando| ahora.saturating_duration_since(*cuando) < CASTIGO)
+    };
+    let mut orden = modelos.to_vec();
+    orden.sort_by_key(caido);
+    orden
+}
 
 /// What Gemini 3 takes in place of the signature of a call it did not
 /// sign - one an older model made, before the turn moved to a newer one.
@@ -69,6 +97,14 @@ impl Gemini {
         self
     }
 
+    /// One call to Google, given up on as soon as `parar` says so. The
+    /// client blocks until the last byte, so the call runs on a thread of
+    /// its own; one given up on ends by itself within [`PLAZO`], unheard.
+    fn llamar(&self, modelo: &str, cuerpo: Value, parar: &dyn Fn() -> bool) -> Result<Value, Fallo> {
+        let (cliente, modelo) = (self.cliente.clone(), modelo.to_owned());
+        esperar(parar, move || cliente.pedir(&modelo, &cuerpo))
+    }
+
     /// One request to `modelo`, sent again once when the model wrote a
     /// call wrong, and once without the tool whose schema Google refused -
     /// a net under a schema to fix, not a way of working.
@@ -78,7 +114,7 @@ impl Gemini {
         loop {
             let cuerpo = con_pensamiento(&cuerpo(pedido, &herramientas, modelo), modelo, self.esfuerzo);
             let inicio = Instant::now();
-            let respuesta = match self.cliente.pedir(modelo, &cuerpo) {
+            let respuesta = match self.llamar(modelo, cuerpo, pedido.parar) {
                 Ok(respuesta) => respuesta,
                 Err(fallo) => match herramienta_rechazada(&fallo, &herramientas) {
                     Some(n) if !reintentado => {
@@ -113,15 +149,82 @@ impl Proveedor for Gemini {
     }
 
     fn responder(&mut self, pedido: &Pedido<'_>) -> Result<Mensaje, String> {
+        let modelos = en_pie_primero(&self.modelos, &caidos(), Instant::now());
+        let mut anterior: Option<String> = None;
         let respuesta = con_ritmo(
             &self.cuota,
-            &self.modelos,
+            &modelos,
             Ritmo::CONVERSACION,
-            |modelo| self.pedir(pedido, modelo),
-            std::thread::sleep,
+            |modelo| {
+                if anterior.replace(modelo.to_owned()).is_some() {
+                    (pedido.avisar)(Evento::OtroModelo(modelo.to_owned()));
+                }
+                let respuesta = self.pedir(pedido, modelo);
+                match &respuesta {
+                    Ok(_) => {
+                        caidos().remove(modelo);
+                    }
+                    // Stop, or a request Google refuses, says nothing of the model.
+                    Err(fallo) if !matches!(fallo.codigo, Some(400..=428 | 499)) => {
+                        caidos().insert(modelo.to_owned(), Instant::now());
+                    }
+                    Err(_) => {}
+                }
+                respuesta
+            },
+            |tiempo| dormir(tiempo, pedido.parar),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| match error {
+            ErrorGemini::Saturado | ErrorGemini::SinRespuesta(_) => format!(
+                "{error}. No es cosa de tu proyecto: prueba en unos minutos, o elige otra IA en Ajustes › Montaje e IA."
+            ),
+            otro => otro.to_string(),
+        })?;
         mensaje_de(&respuesta)
+    }
+}
+
+/// What `llamada` gives, run on a thread of its own, or the failure that
+/// stands for Stop - a refusal, which nothing tries again - once `parar`
+/// says so.
+fn esperar(
+    parar: &dyn Fn() -> bool,
+    llamada: impl FnOnce() -> Result<Value, Fallo> + Send + 'static,
+) -> Result<Value, Fallo> {
+    let parado = || Fallo { codigo: Some(499), texto: PARADO.to_owned() };
+    if parar() {
+        return Err(parado());
+    }
+    let (respuesta, espera) = mpsc::channel();
+    let hilo = std::thread::Builder::new().name("asistente-gemini".into());
+    let lanzado = hilo.spawn(move || {
+        // Nobody is left to hear it when the person pressed Stop.
+        let _ = respuesta.send(llamada());
+    });
+    if let Err(error) = lanzado {
+        return Err(Fallo { codigo: None, texto: error.to_string() });
+    }
+    loop {
+        match espera.recv_timeout(VISTAZO) {
+            Ok(respuesta) => return respuesta,
+            Err(RecvTimeoutError::Timeout) if parar() => return Err(parado()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Fallo { codigo: None, texto: "la llamada se cortó".to_owned() });
+            }
+        }
+    }
+}
+
+/// Sleeps `tiempo`, or until `parar` says so.
+fn dormir(tiempo: Duration, parar: &dyn Fn() -> bool) {
+    let fin = Instant::now() + tiempo;
+    while !parar() {
+        let queda = fin.saturating_duration_since(Instant::now());
+        if queda.is_zero() {
+            return;
+        }
+        std::thread::sleep(queda.min(VISTAZO));
     }
 }
 
@@ -430,7 +533,32 @@ mod tests {
             mensajes,
             herramientas,
             modo,
+            parar: &|| false,
+            avisar: &|_| {},
         }
+    }
+
+    #[test]
+    fn a_model_that_failed_lately_is_asked_last() {
+        let modelos = ["a", "b", "c"].map(str::to_owned);
+        let antes = Instant::now();
+        let caidos = BTreeMap::from([("a".to_owned(), antes)]);
+        assert_eq!(en_pie_primero(&modelos, &caidos, antes), ["b", "c", "a"]);
+        assert_eq!(en_pie_primero(&modelos, &caidos, antes + CASTIGO), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_google() {
+        let inicio = Instant::now();
+        let parar = || inicio.elapsed() > Duration::from_millis(150);
+        let fallo = esperar(&parar, || {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(json!({}))
+        });
+        assert_eq!(fallo.unwrap_err().texto, PARADO);
+        dormir(Duration::from_secs(5), &parar);
+        assert!(inicio.elapsed() < Duration::from_secs(2));
+        assert!(esperar(&|| false, || Ok(json!({"a": 1}))).is_ok());
     }
 
     fn resultado(id: &str, valor: Value, imagen: Option<Imagen>) -> Parte {

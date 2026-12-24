@@ -30,7 +30,7 @@ use concat_project::commands::ClipPatch;
 use concat_project::model::{AppliedFilter, ClipKind, MediaItem, MediaOrigin};
 use concat_speech::JobStage;
 use concat_speech::tts::{
-    CHATTERBOX_CLONE, Family, POCKET_CLONE, Reference, VoiceInfo, family_of, is_clone, voice_family,
+    CHATTERBOX_CLONE, Family, POCKET_CLONE, Reference, VoiceInfo, family_of, is_clone, vits_voice, voice_family,
 };
 use slint::SharedString;
 
@@ -155,6 +155,8 @@ pub enum SpeechMsg {
     UseSampleChanged(bool),
     /// Which sample: a row of [`SpeechPane::samples`].
     SampleChanged(i32),
+    /// The sampled voice is the person's own, or its owner agreed.
+    ConsentChanged(bool),
     /// Read the script.
     Begin,
     Cancel,
@@ -221,6 +223,11 @@ pub struct SpeechPane {
     pub save_picture: Option<PathBuf>,
     /// A save running.
     pub saving: bool,
+    /// The person has said the sampled voice is theirs to copy. Asked
+    /// again for each sample.
+    pub consent: bool,
+    /// The one voice of the chosen model, when it is a single-speaker one.
+    own_voice: Option<i32>,
     /// Each saved voice's picture, read once, by its id: the rows are
     /// published on every frame of playback.
     pictures: std::cell::RefCell<std::collections::HashMap<String, slint::Image>>,
@@ -246,8 +253,10 @@ impl SpeechPane {
                     .get(model)
                     .map(|model| family_of(&model.id))
                     .unwrap_or(Family::Kokoro);
+                let own_voice = installed.get(model).and_then(|model| vits_voice(&model.id));
                 *self = SpeechPane {
                     open: true,
+                    own_voice,
                     clip: title.as_ref().map(|clip| clip.id.clone()),
                     text: title
                         .and_then(|clip| clip.text.map(|text| text.content))
@@ -344,6 +353,9 @@ impl SpeechPane {
                     .get(self.model)
                     .map(|model| family_of(&model.id))
                     .unwrap_or(Family::Kokoro);
+                self.own_voice = installed(&studio.settings.voices)
+                    .get(self.model)
+                    .and_then(|model| vits_voice(&model.id));
                 self.voice = self.voice_row(chosen);
                 if self.sample_voice().is_none() {
                     self.saved_voice = None;
@@ -377,7 +389,9 @@ impl SpeechPane {
             SpeechMsg::SampleChanged(index) => {
                 self.sample = index.max(0) as usize;
                 self.reference_start = 0.0;
+                self.consent = false;
             }
+            SpeechMsg::ConsentChanged(on) => self.consent = on,
             SpeechMsg::Begin => self.run(studio),
             SpeechMsg::Cancel => {
                 studio.host.speech.cancel();
@@ -485,6 +499,10 @@ impl SpeechPane {
                 }),
             )
         } else if self.use_sample {
+            if !self.consent {
+                self.message = t("speech.consentNeeded");
+                return;
+            }
             let Some(voice) = self.sample_voice() else {
                 self.message = t("speech.modelReadsOnlyOwn");
                 return;
@@ -687,6 +705,7 @@ impl SpeechPane {
         self.speakers
             .iter()
             .filter(|speaker| speaker.family == self.family && !is_clone(speaker.id))
+            .filter(|speaker| self.own_voice.is_none_or(|own| own == speaker.id))
             .collect()
     }
 
@@ -870,6 +889,7 @@ impl SpeechPane {
                 .unwrap_or_default()
                 .into(),
             saving: self.saving,
+            consent: self.consent,
             model: self.model as i32,
             family: match self.family {
                 // Like Kokoro to the sheet: its own speaker, no recording.
@@ -959,16 +979,21 @@ impl SpeechPane {
                 .get(row)
                 .map(|model| family_of(&model.id))
                 .unwrap_or(Family::Kokoro);
+            pane.own_voice = models.get(row).and_then(|model| vits_voice(&model.id));
         };
         match choice {
             VoiceChoice::Builtin(id) => {
                 let Some(family) = voice_family(id) else {
                     return;
                 };
-                if self.family != family {
+                // A single-speaker voice is read by its own model alone.
+                let reads = |model: &str, own: Option<i32>| {
+                    family_of(model) == family && own.is_none_or(|own| own == id)
+                };
+                if self.family != family || self.own_voice.is_some_and(|own| own != id) {
                     match models
                         .iter()
-                        .position(|model| family_of(&model.id) == family)
+                        .position(|model| reads(&model.id, vits_voice(&model.id)))
                     {
                         Some(row) => pick_model(self, row),
                         None => {
@@ -1003,6 +1028,10 @@ impl SpeechPane {
     fn save_voice(&mut self, studio: &mut Studio) {
         let name = self.save_name.trim().to_owned();
         if name.is_empty() || self.saving {
+            return;
+        }
+        if !self.consent {
+            self.message = t("speech.consentNeeded");
             return;
         }
         let Some(sample) = self.sample_media(studio).cloned() else {

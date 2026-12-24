@@ -91,6 +91,10 @@ export struct ProveedorIaData {
 export struct MontajeSettingsData {
     /// The montage's folder: jobs, brand kits, cache and settings.
     data-folder: string,
+    /// Which AI answers in the chat now, when it is Komunta's own agent.
+    chat-now: string,
+    /// Whether what brings a file, spends or removes a lot asks first: 1 yes.
+    chat-asks: int,
     brain: int,
     brains: [string],
     /// Who takes over when the planner fails: "none" first.
@@ -151,10 +155,13 @@ export struct MontajeSettingsData {
     /// What is left to download, and what the disk has free.
     local-space: string,
     local-space-low: bool,
+    local-can-move: bool,
     local-install-label: string,
     local-voice-installed: bool,
     local-uninstall-label: string,
     local-removable: bool,
+    /// The button for the models a ComfyUI of one's own lacks; none, empty.
+    local-missing-label: string,
     /// The installer running, or the uninstall.
     local-running: bool,
     local-cancellable: bool,
@@ -693,9 +700,130 @@ component ShortcutRow inherits Rectangle {
     }
 }
 
+/// A block of Montaje e IA: a title larger than a section's and, under it,
+/// what the block is for, in sight rather than behind a question mark.
+component IaGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> first;
+
+    if !root.first: Rectangle { height: 10px; }
+    if !root.first: Rectangle {
+        height: 1px;
+        background: Theme.line;
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        padding-bottom: 6px;
+        spacing: 8px;
+
+        Text {
+            text: root.title;
+            color: Theme.fg;
+            font-size: Theme.fs-lg;
+            font-weight: Theme.weight-title;
+        }
+
+        Text {
+            text: root.note;
+            color: Theme.fg-muted;
+            font-size: Theme.fs-sm;
+            wrap: word-wrap;
+        }
+
+        @children
+    }
+}
+
+/// One setting: what it is on the left, its control on the right.
+component IaRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px;
+
+    Text {
+        width: 150px;
+        text: root.label;
+        color: Theme.fg-muted;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+
+    @children
+}
+
+/// An AI account folded to a line: whether it is ready, its name and how
+/// it stands. A press opens it.
+component IaAccount inherits Rectangle {
+    in property <string> name;
+    in property <string> status;
+    in property <bool> open;
+    in property <bool> ready: true;
+    /// 0 idle, 1 being proved, 2 proved good, 3 failed
+    in property <int> state;
+    callback clicked();
+
+    min-height: 32px;
+    border-radius: Theme.r-sm;
+    background: area.has-hover ? Theme.field : Theme.raised;
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.open ? Glyph.chevron-down : Glyph.chevron-right;
+                size: 13px;
+                tint: Theme.fg-dim;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: self.width / 2;
+                background: root.state == 3 ? Theme.danger
+                    : root.state == 2 ? Theme.green
+                    : root.ready ? Theme.fg-muted : Theme.fg-dim;
+            }
+        }
+
+        Text {
+            text: root.name;
+            color: Theme.fg;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.status;
+            color: root.state == 3 ? Theme.danger : Theme.fg-muted;
+            font-size: Theme.fs-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
 export component SettingsDialog inherits Modal {
     in property <SettingsData> data;
     in property <MontajeSettingsData> montaje;
+    /// The AI account open on the Montaje e IA page, by its id: kept here,
+    /// as the providers are published afresh with every change.
+    property <string> ia-open;
     /// The Montaje e IA page: a field, by name, and what it holds now; a
     /// choice by name and index; a button by name.
     callback montaje-edited(field: string, text: string);
@@ -1795,23 +1923,63 @@ export component SettingsDialog inherits Modal {
                 }
             }
 
-            // Komunta's montage: where it keeps its jobs, kits and cache,
-            // and which AI does what. A desk's affair.
+            // Komunta's montage and its AI, a block for each thing it does:
+            // who answers in the chat, who plans a montage, the accounts
+            // both draw on, and then what runs on this computer. A desk's
+            // affair.
             if root.data.tab == 8 && !root.phone: VerticalLayout {
-                DialogSection {
-                    ruled: false;
+                IaGroup {
                     first: true;
-                    title: I18n.t("montaje.dataFolder");
-                    hint: I18n.t("montaje.dataFolderHint");
+                    title: I18n.t("montaje.groupChat");
+                    note: I18n.t("montaje.groupChatNote");
 
-                    HorizontalLayout {
+                    // The same choice as on the Automation page.
+                    IaRow {
+                        label: I18n.t("montaje.chatWho");
+
+                        Select {
+                            options: ["Komunta", "Gemini CLI", "Claude Code", "Codex"];
+                            current: root.data.panel-agent;
+                            changed(index) => { root.panel-agent-changed(index); }
+                        }
+                    }
+
+                    if root.data.panel-agent == 0: IaRow {
+                        label: I18n.t("montaje.chatWith");
+
+                        Select {
+                            options: root.montaje.local-agents;
+                            current: root.montaje.local-agent;
+                            changed(index) => { root.montaje-choice("local-agent", index); }
+                        }
+                    }
+
+                    IaRow {
+                        label: I18n.t("montaje.chatAsks");
+
+                        Select {
+                            options: [I18n.t("montaje.chatAsksNever"), I18n.t("montaje.chatAsksFirst")];
+                            current: root.montaje.chat-asks;
+                            changed(index) => { root.montaje-choice("chat-asks", index); }
+                        }
+                    }
+
+                    Text {
+                        text: root.data.panel-agent == 0 ? root.montaje.chat-now : I18n.t("montaje.chatOutside");
+                        color: Theme.fg-muted;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+
+                    // An outside agent reaches the project through live mode:
+                    // said, and turned on, here rather than on another page.
+                    if root.data.panel-agent != 0 && !(root.data.server-enabled && root.data.live-enabled): HorizontalLayout {
                         spacing: 8px;
 
                         Text {
                             horizontal-stretch: 1;
-                            text: root.montaje.data-folder;
-                            color: Theme.fg-muted;
-                            font-family: Theme.font-technical;
+                            text: I18n.t("montaje.chatNeedsLive");
+                            color: Theme.danger;
                             font-size: Theme.fs-sm;
                             vertical-alignment: center;
                             wrap: word-wrap;
@@ -1819,50 +1987,42 @@ export component SettingsDialog inherits Modal {
 
                         Button {
                             horizontal-stretch: 0;
-                            label: I18n.t("montaje.openFolder");
-                            glyph: Glyph.folder;
-                            clicked => { root.montaje-action("data"); }
+                            label: I18n.t("montaje.chatTurnOn");
+                            primary: true;
+                            clicked => {
+                                root.server-enabled-changed(true);
+                                root.live-enabled-changed(true);
+                            }
                         }
                     }
                 }
 
-                // Which AI does what, from the chat on: the chat's agent is
-                // the same choice as on the Automation page.
-                DialogSection {
-                    ruled: false;
-                    title: I18n.t("settings.panelAgent");
-                    hint: I18n.t("settings.panelAgentHint");
-                    choices: ["Komunta", "Gemini CLI", "Claude Code", "Codex"];
-                    choice: root.data.panel-agent;
-                    chose(index) => { root.panel-agent-changed(index); }
-                    open: false;
-                }
+                IaGroup {
+                    title: I18n.t("montaje.groupPlan");
+                    note: I18n.t("montaje.groupPlanNote");
 
-                DialogSection {
-                    ruled: false;
-                    title: I18n.t("montaje.brain");
-                    hint: I18n.t("montaje.brainHint");
+                    IaRow {
+                        label: I18n.t("montaje.planWho");
 
-                    Select {
-                        options: root.montaje.brains;
-                        current: root.montaje.brain;
-                        changed(index) => { root.montaje-choice("brain", index); }
+                        Select {
+                            options: root.montaje.brains;
+                            current: root.montaje.brain;
+                            changed(index) => { root.montaje-choice("brain", index); }
+                        }
                     }
 
-                    Text {
-                        text: I18n.t("montaje.fallback");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
+                    IaRow {
+                        label: I18n.t("montaje.planThen");
 
                         Select {
                             options: root.montaje.fallbacks;
                             current: root.montaje.fallback-1;
                             changed(index) => { root.montaje-choice("fallback-1", index); }
                         }
+                    }
+
+                    IaRow {
+                        label: I18n.t("montaje.planThenAlso");
 
                         Select {
                             options: root.montaje.fallbacks;
@@ -1870,52 +2030,48 @@ export component SettingsDialog inherits Modal {
                             changed(index) => { root.montaje-choice("fallback-2", index); }
                         }
                     }
+
+                    IaRow {
+                        label: I18n.t("montaje.planWatch");
+
+                        Select {
+                            options: root.montaje.describers;
+                            current: root.montaje.describer;
+                            changed(index) => { root.montaje-choice("describer", index); }
+                        }
+                    }
+
+                    IaRow {
+                        label: I18n.t("montaje.planReview");
+
+                        Select {
+                            options: root.montaje.second-passes;
+                            current: root.montaje.second-pass;
+                            changed(index) => { root.montaje-choice("second-pass", index); }
+                        }
+                    }
                 }
 
-                // The providers the engine calls with a key: the key goes
-                // to the system's credential store and is proved with a
-                // call that lists the provider's models.
-                DialogSection {
-                    ruled: false;
-                    title: I18n.t("montaje.providers");
-                    hint: I18n.t("montaje.providersHint");
+                // The providers called with a key: the key goes to the
+                // system's credential store and is proved with a call that
+                // lists the provider's models. One is open at a time.
+                IaGroup {
+                    title: I18n.t("montaje.groupAccounts");
+                    note: I18n.t("montaje.groupAccountsNote");
 
                     for provider in root.montaje.providers: VerticalLayout {
                         spacing: 6px;
-                        padding-bottom: 10px;
 
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: self.width / 2;
-                                    background: provider.state == 2 ? Theme.green
-                                        : provider.state == 3 ? Theme.danger
-                                        : provider.has-key ? Theme.fg-muted : Theme.fg-dim;
-                                }
-                            }
-
-                            Text {
-                                text: provider.name;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-
-                            Text {
-                                horizontal-stretch: 1;
-                                text: provider.status;
-                                color: provider.state == 3 ? Theme.danger : Theme.fg-muted;
-                                font-size: Theme.fs-sm;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                            }
+                        IaAccount {
+                            name: provider.name;
+                            status: provider.status;
+                            open: root.ia-open == provider.id;
+                            state: provider.state;
+                            ready: provider.has-key;
+                            clicked => { root.ia-open = self.open ? "" : provider.id; }
                         }
 
-                        HorizontalLayout {
+                        if root.ia-open == provider.id: HorizontalLayout {
                             spacing: 8px;
 
                             Field {
@@ -1956,26 +2112,64 @@ export component SettingsDialog inherits Modal {
                             }
                         }
 
-                        HorizontalLayout {
-                            spacing: 8px;
+                        if root.ia-open == provider.id: IaRow {
+                            label: I18n.t("montaje.rowModel");
 
                             Select {
                                 options: provider.models;
                                 current: provider.model;
                                 changed(index) => { root.montaje-choice("model:" + provider.id, index); }
                             }
+                        }
 
-                            Text {
-                                horizontal-stretch: 1;
-                                text: provider.note;
-                                color: Theme.fg-dim;
-                                font-size: Theme.fs-sm;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
+                        if root.ia-open == provider.id && provider.note != "": Text {
+                            text: provider.note;
+                            color: Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            wrap: word-wrap;
+                        }
+
+                        if root.ia-open == provider.id && provider.id == "anthropic": IaRow {
+                            label: I18n.t("montaje.rowEffort");
+
+                            Select {
+                                options: root.montaje.efforts;
+                                current: root.montaje.effort;
+                                changed(index) => { root.montaje-choice("effort", index); }
                             }
                         }
 
-                        if provider.warning != "": Text {
+                        if root.ia-open == provider.id && provider.id == "openai": IaRow {
+                            label: I18n.t("montaje.rowEffort");
+
+                            Select {
+                                options: root.montaje.openai-efforts;
+                                current: root.montaje.openai-effort;
+                                changed(index) => { root.montaje-choice("openai-effort", index); }
+                            }
+                        }
+
+                        if root.ia-open == provider.id && provider.id == "google": IaRow {
+                            label: I18n.t("montaje.rowEffort");
+
+                            Select {
+                                options: root.montaje.google-efforts;
+                                current: root.montaje.google-effort;
+                                changed(index) => { root.montaje-choice("google-effort", index); }
+                            }
+                        }
+
+                        if root.ia-open == provider.id && provider.id == "deepseek": IaRow {
+                            label: I18n.t("montaje.rowEffort");
+
+                            Select {
+                                options: root.montaje.deepseek-efforts;
+                                current: root.montaje.deepseek-effort;
+                                changed(index) => { root.montaje-choice("deepseek-effort", index); }
+                            }
+                        }
+
+                        if root.ia-open == provider.id && provider.warning != "": Text {
                             text: provider.warning;
                             color: Theme.fg-muted;
                             font-size: Theme.fs-sm;
@@ -1983,103 +2177,34 @@ export component SettingsDialog inherits Modal {
                         }
                     }
 
-                    Text {
-                        text: I18n.t("montaje.effort");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
+                    // Codex on the ChatGPT sign-in, no key: its model and how
+                    // hard it thinks, for planning and describing alike.
+                    IaAccount {
+                        name: I18n.t("montaje.codex");
+                        status: I18n.t("montaje.codexStatus");
+                        open: root.ia-open == "codex";
+                        clicked => { root.ia-open = self.open ? "" : "codex"; }
                     }
 
-                    Select {
-                        options: root.montaje.efforts;
-                        current: root.montaje.effort;
-                        changed(index) => { root.montaje-choice("effort", index); }
+                    if root.ia-open == "codex": IaRow {
+                        label: I18n.t("montaje.rowModel");
+
+                        Field {
+                            value: root.montaje.codex-model;
+                            placeholder: I18n.t("montaje.codexModel");
+                            technical: true;
+                            edited(text) => { root.montaje-edited("codex-model", text); }
+                        }
                     }
 
-                    Text {
-                        text: I18n.t("montaje.deepseekEffort");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                    }
+                    if root.ia-open == "codex": IaRow {
+                        label: I18n.t("montaje.rowEffort");
 
-                    Select {
-                        options: root.montaje.deepseek-efforts;
-                        current: root.montaje.deepseek-effort;
-                        changed(index) => { root.montaje-choice("deepseek-effort", index); }
-                    }
-
-                    Text {
-                        text: I18n.t("montaje.openaiEffort");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                    }
-
-                    Select {
-                        options: root.montaje.openai-efforts;
-                        current: root.montaje.openai-effort;
-                        changed(index) => { root.montaje-choice("openai-effort", index); }
-                    }
-
-                    Text {
-                        text: I18n.t("montaje.googleEffort");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                    }
-
-                    Select {
-                        options: root.montaje.google-efforts;
-                        current: root.montaje.google-effort;
-                        changed(index) => { root.montaje-choice("google-effort", index); }
-                    }
-                }
-
-                DialogSection {
-                    ruled: false;
-                    title: I18n.t("montaje.describer");
-                    hint: I18n.t("montaje.describerHint");
-
-                    Select {
-                        options: root.montaje.describers;
-                        current: root.montaje.describer;
-                        changed(index) => { root.montaje-choice("describer", index); }
-                    }
-                }
-
-                DialogSection {
-                    ruled: false;
-                    title: I18n.t("montaje.secondPass");
-                    hint: I18n.t("montaje.secondPassHint");
-
-                    Select {
-                        options: root.montaje.second-passes;
-                        current: root.montaje.second-pass;
-                        changed(index) => { root.montaje-choice("second-pass", index); }
-                    }
-                }
-
-                // Codex on the ChatGPT sign-in, no key: its model and how
-                // hard it thinks, for planning and describing alike.
-                DialogSection {
-                    ruled: false;
-                    title: I18n.t("montaje.codex");
-                    hint: I18n.t("montaje.codexHint");
-
-                    Field {
-                        value: root.montaje.codex-model;
-                        placeholder: I18n.t("montaje.codexModel");
-                        technical: true;
-                        edited(text) => { root.montaje-edited("codex-model", text); }
-                    }
-
-                    Text {
-                        text: I18n.t("montaje.codexEffort");
-                        color: Theme.fg-muted;
-                        font-size: Theme.fs-sm;
-                    }
-
-                    Select {
-                        options: root.montaje.codex-efforts;
-                        current: root.montaje.codex-effort;
-                        changed(index) => { root.montaje-choice("codex-effort", index); }
+                        Select {
+                            options: root.montaje.codex-efforts;
+                            current: root.montaje.codex-effort;
+                            changed(index) => { root.montaje-choice("codex-effort", index); }
+                        }
                     }
                 }
 
@@ -2163,33 +2288,6 @@ export component SettingsDialog inherits Modal {
 
                 DialogSection {
                     ruled: false;
-                    title: I18n.t("montaje.recipes");
-                    hint: I18n.t("montaje.recipesHint");
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.montaje.recipes;
-                            color: Theme.fg-muted;
-                            font-family: Theme.font-technical;
-                            font-size: Theme.fs-sm;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                        }
-
-                        Button {
-                            horizontal-stretch: 0;
-                            label: I18n.t("montaje.openFolder");
-                            glyph: Glyph.folder;
-                            clicked => { root.montaje-action("recipes"); }
-                        }
-                    }
-                }
-
-                DialogSection {
-                    ruled: false;
                     title: I18n.t("montaje.localAi");
                     hint: I18n.t("montaje.localAiHint");
 
@@ -2236,8 +2334,14 @@ export component SettingsDialog inherits Modal {
 
                         Button {
                             label: root.montaje.local-install-label;
-                            enabled: !root.montaje.local-running;
+                            enabled: !root.montaje.local-running && !root.montaje.local-space-low;
                             clicked => { root.montaje-action("local-install"); }
+                        }
+
+                        if root.montaje.local-can-move: Button {
+                            label: I18n.t("montaje.localFolder");
+                            enabled: !root.montaje.local-running;
+                            clicked => { root.montaje-action("local-folder"); }
                         }
 
                         if !root.montaje.local-voice-installed: Button {
@@ -2301,23 +2405,6 @@ export component SettingsDialog inherits Modal {
 
                         Text {
                             min-width: 80px;
-                            text: I18n.t("montaje.localAgent");
-                            color: Theme.fg-muted;
-                            vertical-alignment: center;
-                        }
-
-                        Select {
-                            options: root.montaje.local-agents;
-                            current: root.montaje.local-agent;
-                            changed(index) => { root.montaje-choice("local-agent", index); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        Text {
-                            min-width: 80px;
                             text: I18n.t("montaje.localFallback");
                             color: Theme.fg-muted;
                             vertical-alignment: center;
@@ -2340,6 +2427,18 @@ export component SettingsDialog inherits Modal {
                         }
 
                         Button {
+                            label: I18n.t("montaje.localUse");
+                            enabled: !root.montaje.local-running;
+                            clicked => { root.montaje-action("local-use"); }
+                        }
+
+                        if root.montaje.local-missing-label != "": Button {
+                            label: root.montaje.local-missing-label;
+                            enabled: !root.montaje.local-running;
+                            clicked => { root.montaje-action("local-missing"); }
+                        }
+
+                        Button {
                             label: I18n.t("montaje.localOpen");
                             clicked => { root.montaje-action("local-open"); }
                         }
@@ -2351,6 +2450,60 @@ export component SettingsDialog inherits Modal {
                         }
 
                         Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                DialogSection {
+                    ruled: false;
+                    title: I18n.t("montaje.dataFolder");
+                    hint: I18n.t("montaje.dataFolderHint");
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.montaje.data-folder;
+                            color: Theme.fg-muted;
+                            font-family: Theme.font-technical;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        Button {
+                            horizontal-stretch: 0;
+                            label: I18n.t("montaje.openFolder");
+                            glyph: Glyph.folder;
+                            clicked => { root.montaje-action("data"); }
+                        }
+                    }
+                }
+
+                DialogSection {
+                    ruled: false;
+                    title: I18n.t("montaje.recipes");
+                    hint: I18n.t("montaje.recipesHint");
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.montaje.recipes;
+                            color: Theme.fg-muted;
+                            font-family: Theme.font-technical;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        Button {
+                            horizontal-stretch: 0;
+                            label: I18n.t("montaje.openFolder");
+                            glyph: Glyph.folder;
+                            clicked => { root.montaje-action("recipes"); }
+                        }
                     }
                 }
             }

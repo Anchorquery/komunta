@@ -54,7 +54,7 @@ pub fn turno(
     let inicio = Instant::now();
     // A long session is summarised first, so the turn goes out short; if
     // the summary fails the turn goes on with the whole conversation.
-    if let Err(error) = resumen::compactar(conversacion, proveedor, resumen::UMBRAL) {
+    if let Err(error) = resumen::compactar(conversacion, proveedor, resumen::UMBRAL, &|| persona.parar()) {
         log::warn!("asistente: the conversation was not summarised: {error}");
     }
     let antes = conversacion.mensajes.len();
@@ -112,12 +112,19 @@ impl Vuelta<'_> {
             }
             let paso = paso::preparar(self.conversacion, &self.todas, &self.guardia, n);
             self.persona.avisar(Evento::Pensando);
+            let persona = std::cell::RefCell::new(&mut *self.persona);
             let respuesta = proveedor.responder(&Pedido {
                 sistema,
                 mensajes: &paso.mensajes,
                 herramientas: &paso.herramientas,
                 modo: paso.modo,
-            })?;
+                parar: &|| persona.borrow().parar(),
+                avisar: &|evento| persona.borrow_mut().avisar(evento),
+            });
+            let respuesta = match respuesta {
+                Err(_) if self.persona.parar() => return Ok(Fin::Parada),
+                otra => otra?,
+            };
             let llamadas: Vec<(String, String, Value)> = respuesta
                 .llamadas()
                 .map(|(id, nombre, args)| (id.to_owned(), nombre.to_owned(), args.clone()))
@@ -241,7 +248,11 @@ impl Vuelta<'_> {
                 clase: herramienta.clase,
                 detalle: self.ejecutor.detalle(nombre, argumentos),
             };
-            if !self.persona.aprobar(&aprobacion) {
+            // The turn's time is the AI's, not the person's to answer.
+            let pregunta = Instant::now();
+            let si = self.persona.aprobar(&aprobacion);
+            self.guardia.no_contar(pregunta.elapsed());
+            if !si {
                 return Salida::mal(Tipo::Rechazado, "La persona no lo aprobó.")
                     .con_sugerencia("Pregúntale qué prefiere antes de intentarlo de otra forma.");
             }
@@ -252,6 +263,7 @@ impl Vuelta<'_> {
         self.persona.avisar(Evento::Herramienta(nombre.to_owned()));
         let inicio = Instant::now();
         let salida = self.ejecutor.ejecutar(nombre, argumentos.clone());
+        self.guardia.no_contar(inicio.elapsed());
         log::info!(
             "asistente: tool {nombre} {} ms{}",
             inicio.elapsed().as_millis(),
@@ -286,7 +298,10 @@ impl Vuelta<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -301,6 +316,9 @@ mod tests {
         vistos: Vec<usize>,
         herramientas: Vec<Vec<String>>,
         modos: Vec<Modo>,
+        /// The person presses Stop while the AI is being asked.
+        para_al_pedir: bool,
+        parar: Arc<AtomicBool>,
     }
 
     impl Proveedor for Guionizado {
@@ -313,6 +331,10 @@ mod tests {
             self.herramientas
                 .push(pedido.herramientas.iter().map(|h| h.nombre.clone()).collect());
             self.modos.push(pedido.modo.clone());
+            self.parar.store(self.para_al_pedir, Ordering::Relaxed);
+            if (pedido.parar)() {
+                return Err("parado".into());
+            }
             self.respuestas.pop_front().expect("one answer more than scripted was asked for")
         }
     }
@@ -353,6 +375,9 @@ mod tests {
     struct Alguien {
         dice_no: bool,
         parar_tras: Option<usize>,
+        parado: Arc<AtomicBool>,
+        /// How long it takes to answer a question.
+        tarda: Duration,
         eventos: Vec<Evento>,
         aprobaciones: Vec<Aprobacion>,
     }
@@ -364,11 +389,12 @@ mod tests {
 
         fn aprobar(&mut self, aprobacion: &Aprobacion) -> bool {
             self.aprobaciones.push(aprobacion.clone());
+            std::thread::sleep(self.tarda);
             !self.dice_no
         }
 
         fn parar(&self) -> bool {
-            self.parar_tras
+            self.parado.load(Ordering::Relaxed) || self.parar_tras
                 .is_some_and(|n| self.eventos.iter().filter(|e| matches!(e, Evento::Herramienta(_))).count() >= n)
         }
     }
@@ -413,6 +439,8 @@ mod tests {
             vistos: Vec::new(),
             herramientas: Vec::new(),
             modos: Vec::new(),
+            para_al_pedir: false,
+            parar: Arc::default(),
         }
     }
 
@@ -540,6 +568,24 @@ mod tests {
         let resultados = prueba.resultados();
         assert_eq!(resultados.len(), 2, "every call answered");
         assert_eq!(resultados[1]["tipo"], "cancelado");
+    }
+
+    #[test]
+    fn stop_while_the_ai_is_asked_ends_the_turn_without_a_failure() {
+        let mut prueba = Prueba::new(vec![llama("clips_split")]);
+        prueba.ia.para_al_pedir = true;
+        prueba.persona.parado = Arc::clone(&prueba.ia.parar);
+        assert_eq!(prueba.turno("corta"), Ok(Fin::Parada));
+        assert!(prueba.herramientas.llamadas.is_empty());
+    }
+
+    #[test]
+    fn the_time_the_person_takes_to_answer_is_not_the_turn_s() {
+        let mut prueba = Prueba::new(vec![llama("clips_remove"), llama("clips_split"), palabras("Hecho.")]);
+        prueba.persona.tarda = Duration::from_millis(1200);
+        let limites = Limites { pasos: 30, tiempo: Duration::from_secs(1) };
+        assert_eq!(prueba.turno_con("borra y corta", limites), Ok(Fin::Respuesta));
+        assert!(prueba.ia.modos.iter().all(|m| *m == Modo::Libre), "{:?}", prueba.ia.modos);
     }
 
     #[test]

@@ -2776,11 +2776,12 @@ impl Timeline {
     }
 
     /// What fills the frame behind `clip`: its own background, else the
-    /// timeline's, for a video or a still on [`Timeline::background_lane`];
-    /// None for any other clip, and for one whose background is black.
-    /// Titles, shapes and pictures on the lanes above sit over the frame the
-    /// main picture and its background have already filled, so they never
-    /// have one of their own.
+    /// timeline's, for a video or a still on [`Timeline::background_lane`].
+    /// A picture on a lane above sits over the frame the main picture has
+    /// already filled, so it never takes the timeline's; one given its own
+    /// is a cutaway that takes the whole frame, and what shows around it
+    /// must be its own and not the picture it covers. None for any other
+    /// clip, and for one whose background is black.
     pub fn background_of<'a>(&'a self, clip: &'a Clip) -> Option<&'a Background> {
         self.background_on(clip, self.background_lane())
     }
@@ -2792,10 +2793,11 @@ impl Timeline {
         clip: &'a Clip,
         lane: Option<&str>,
     ) -> Option<&'a Background> {
-        if !clip.kind.is_visual() || lane != Some(clip.track_id.as_str()) {
+        if !clip.kind.is_visual() {
             return None;
         }
-        let background = clip.background.as_ref().unwrap_or(&self.background);
+        let del_corte = (lane == Some(clip.track_id.as_str())).then_some(&self.background);
+        let background = clip.background.as_ref().or(del_corte)?;
         (!background.is_none()).then_some(background)
     }
 

@@ -6,8 +6,9 @@
 //! schemas stay concat-mcp's - what an agent over MCP reads - and only the
 //! project's own path is taken out: the agent works on the project on
 //! screen. Left out are the project's files (open, save, close, create),
-//! templates, which make new projects, and exports: those stay the
-//! person's.
+//! templates, which make new projects, and the MCP server's exports: the
+//! first two stay the person's, and the window exports with its own sheet
+//! ([`super::asistente_exportar`]), once the person has said yes.
 
 use asistente::{Clase, Herramienta, NUCLEO};
 use concat_mcp::tools::Toolbox;
@@ -96,12 +97,36 @@ pub fn sin_ruta(mut esquema: Value) -> Value {
     esquema
 }
 
-/// Whether a call removes more clips than [`QUITAR_SIN_PREGUNTAR`].
+/// Whether a call removes more clips than [`QUITAR_SIN_PREGUNTAR`], or
+/// does through `edit_apply` something else that waits for the person's
+/// yes: the same edit asks the same whichever tool makes it.
 pub fn quita_muchos(nombre: &str, argumentos: &Value) -> bool {
-    nombre == "clips_remove"
-        && argumentos["clipIds"]
+    match nombre {
+        "clips_remove" => cuantos(&argumentos["clipIds"]) > QUITAR_SIN_PREGUNTAR,
+        "edit_apply" => borrados(&argumentos["command"]) > QUITAR_SIN_PREGUNTAR,
+        _ => false,
+    }
+}
+
+fn cuantos(ids: &Value) -> usize {
+    ids.as_array().map_or(0, Vec::len)
+}
+
+/// The clips a raw command removes, those of a batch added up. One that
+/// takes away who knows how many - a lane, a timeline, a file with every
+/// clip of it - or changes the project's frame counts as too many.
+fn borrados(comando: &Value) -> usize {
+    match comando["op"].as_str() {
+        Some("batch") => comando["commands"]
             .as_array()
-            .is_some_and(|ids| ids.len() > QUITAR_SIN_PREGUNTAR)
+            .into_iter()
+            .flatten()
+            .map(borrados)
+            .fold(0, usize::saturating_add),
+        Some("removeClips") => cuantos(&comando["clipIds"]),
+        Some("removeTrack" | "removeTimeline" | "removeMedia" | "setTimelineVideo") => usize::MAX,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -148,5 +173,12 @@ mod tests {
         assert!(!quita_muchos("clips_remove", &json!({"clipIds": ["a", "b"]})));
         assert!(quita_muchos("clips_remove", &json!({"clipIds": ["a", "b", "c", "d"]})));
         assert!(!quita_muchos("clips_split", &json!({"clipIds": ["a", "b", "c", "d"]})));
+        let quita = |ids: &[&str]| json!({"op": "removeClips", "clipIds": ids});
+        let lote = |comandos: Value| json!({"command": {"op": "batch", "commands": comandos}});
+        assert!(!quita_muchos("edit_apply", &json!({"command": quita(&["a", "b"])})));
+        assert!(quita_muchos("edit_apply", &json!({"command": quita(&["a", "b", "c", "d"])})));
+        assert!(quita_muchos("edit_apply", &lote(json!([quita(&["a", "b"]), quita(&["c", "d"])]))));
+        assert!(quita_muchos("edit_apply", &lote(json!([{"op": "removeTrack", "trackId": "t1"}]))));
+        assert!(!quita_muchos("edit_apply", &json!({"command": {"op": "addTrack"}})));
     }
 }

@@ -107,6 +107,7 @@ use panes::project::ProjectMsg;
 use panes::relink::RelinkMsg;
 use panes::settings::SettingsMsg;
 use panes::sounds::SoundsMsg;
+use panes::generar::GenerarMsg;
 use panes::speech::SpeechMsg;
 use panes::start::StartMsg;
 use panes::timeline::TimelineMsg;
@@ -662,6 +663,18 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     app.on_montaje_open(on_window!(|state| {
         state.handle(Msg::Montaje(MontajeMsg::Open));
     }));
+    app.on_generar_open(on_window!(|state| {
+        state.handle(Msg::Generar(GenerarMsg::Open));
+    }));
+    app.on_generar_prompt(on_window!(|state, text: SharedString| {
+        state.handle(Msg::Generar(GenerarMsg::PromptEdited(text.to_string())));
+    }));
+    app.on_generar_choice(on_window!(|state, field: SharedString, value: i32| {
+        state.handle(Msg::Generar(GenerarMsg::Choice(field.to_string(), value)));
+    }));
+    app.on_generar_action(on_window!(|state, name: SharedString| {
+        state.handle(Msg::Generar(GenerarMsg::Action(name.to_string())));
+    }));
     app.on_montaje_close(on_window!(|state| {
         state.handle(Msg::Montaje(MontajeMsg::Close));
     }));
@@ -805,6 +818,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     asistente.on_option_chosen(on_window!(|state, option: i32, value: i32| {
         state.handle(Msg::Asistente(AsistenteMsg::OptionChosen(option, value)));
+    }));
+    asistente.on_asks_chosen(on_window!(|state, asks: bool| {
+        state.handle(Msg::Asistente(AsistenteMsg::AsksChosen(asks)));
     }));
     asistente.on_dictate(on_window!(|state| {
         state.handle(Msg::Asistente(AsistenteMsg::Dictate));
@@ -2266,6 +2282,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     }));
     app.on_speech_use_sample_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Speech(SpeechMsg::UseSampleChanged(on)));
+    }));
+    app.on_speech_consent_changed(on_window!(|state, on: bool| {
+        state.handle(Msg::Speech(SpeechMsg::ConsentChanged(on)));
     }));
     app.on_speech_sample_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Speech(SpeechMsg::SampleChanged(index)));

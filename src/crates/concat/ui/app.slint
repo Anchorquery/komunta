@@ -38,6 +38,7 @@ import { ChipOption, NewProjectDialog, RecentProjectData, StartData, StartScreen
 import { TitleBar } from "title-bar.slint";
 import { MontajeData, MontajeDialog } from "montaje.slint";
 import { PlantillaData, PlantillaDialog } from "plantilla.slint";
+import { GenerarData, GenerarDialog } from "generar.slint";
 import { GuionBlockData, GuionChipData, GuionPanel, GuionRowData, GuionWarningData, GuionWordData } from "workspace/guion-pane.slint";
 import { AsistenteLineaData, AsistentePanel, AsistenteTareaData } from "workspace/asistente-pane.slint";
 import { PhoneEditor } from "phone/editor.slint";
@@ -127,12 +128,12 @@ export component App inherits Window {
     }
     property <bool> sheet-open: root.export.open || root.settings.open
         || root.project-sheet.open || root.captions.open || root.speech.open
-        || root.start.composing || root.montaje.open;
+        || root.start.composing || root.montaje.open || root.generar.open;
     // A sheet over the editor, rather than a card beside it: the editor
     // under it takes no keys. A floating card is worked beside the
     // timeline, so it covers nothing; on a phone it is a sheet like the rest.
     property <bool> editor-covered: root.export.open || root.settings.open
-        || root.project-sheet.open || root.start.composing || root.montaje.open
+        || root.project-sheet.open || root.start.composing || root.montaje.open || root.generar.open
         || root.relink.open || root.confirm.open
         || (root.sheets-fill && (root.captions.open || root.speech.open));
     // The keyboard back into the sheet on top, from the editor a Tab walked
@@ -144,6 +145,7 @@ export component App inherits Window {
         else if (root.settings.open) { settings-dialog.take-focus(); }
         else if (root.start.composing) { new-project-dialog.take-focus(); }
         else if (root.montaje.open) { montaje-dialog.take-focus(); }
+        else if (root.generar.open) { generar-dialog.take-focus(); }
     }
     changed sheet-open => {
         if (!root.sheet-open) {
@@ -176,6 +178,12 @@ export component App inherits Window {
     callback montaje-text(field: string, value: string);
     callback montaje-choice(field: string, value: int);
     callback montaje-action(name: string);
+    /// Komunta's "Generate with AI" sheet; see generar.slint.
+    in property <GenerarData> generar;
+    callback generar-open();
+    callback generar-prompt(text: string);
+    callback generar-choice(field: string, value: int);
+    callback generar-action(name: string);
     /// Komunta's brand template sheet; see plantilla.slint.
     in property <PlantillaData> plantilla;
     callback plantilla-text(field: string, value: string);
@@ -390,6 +398,7 @@ export component App inherits Window {
     callback speech-pauses-changed(value: float);
     callback speech-reference-start-changed(seconds: float);
     callback speech-use-sample-changed(on: bool);
+    callback speech-consent-changed(on: bool);
     callback speech-sample-changed(index: int);
     /// See SpeechDialog.insert-tag: a string cut Rust does for the sheet.
     pure callback speech-insert-tag(text: string, tag: string, at: int) -> string;
@@ -584,6 +593,7 @@ export component App inherits Window {
                     if (!root.montaje.busy) { root.montaje-close(); }
                     return accept;
                 }
+                if (root.generar.open) { root.generar-action("close"); return accept; }
                 // The tool cards, under the sheets: the one in front first.
                 // A floating card closes with its job running, which goes
                 // on and is there again when it is opened; a phone's sheet
@@ -654,6 +664,7 @@ export component App inherits Window {
                 add-pane(kind) => { Editor.dock-add(kind); }
                 export-clicked => { root.export-clicked(); }
                 montage-clicked => { root.montaje-open(); }
+                generate-clicked => { root.generar-open(); }
                 assistant-clicked => { root.asistente-toggle(); }
             }
 
@@ -813,6 +824,7 @@ export component App inherits Window {
             pauses-changed(value) => { root.speech-pauses-changed(value); }
             reference-start-changed(seconds) => { root.speech-reference-start-changed(seconds); }
             use-sample-changed(on) => { root.speech-use-sample-changed(on); }
+            consent-changed(on) => { root.speech-consent-changed(on); }
             sample-changed(index) => { root.speech-sample-changed(index); }
             insert-tag(text, tag, at) => { return root.speech-insert-tag(text, tag, at); }
             begin => { root.speech-begin(); }
@@ -878,6 +890,23 @@ export component App inherits Window {
         text-edited(field, value) => { root.montaje-text(field, value); }
         choice-changed(field, value) => { root.montaje-choice(field, value); }
         action(name) => { root.montaje-action(name); }
+    }
+
+    generar-dialog := GenerarDialog {
+        fill: root.sheets-fill;
+        inset-top: root.safe-area-insets.top;
+        inset-bottom: root.safe-area-insets.bottom;
+        inset-left: root.safe-area-insets.left;
+        inset-right: root.safe-area-insets.right;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        data: root.generar;
+
+        prompt-edited(text) => { root.generar-prompt(text); }
+        choice-changed(field, value) => { root.generar-choice(field, value); }
+        action(name) => { root.generar-action(name); }
     }
 
     PlantillaDialog {

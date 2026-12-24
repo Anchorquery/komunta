@@ -28,11 +28,12 @@ plan en JSON que un motor de render ejecuta tal cual.
 - Documentos: guion (qué se dice y qué recursos van en cada sección) y subtítulos ya escritos, una línea por subtítulo.
 
 ## Reglas de estilo (sacadas de los vídeos que hace el editor)
-1. La voz de las tomas suena continua; la imagen alterna entre la persona hablando y recursos.
-   Aproximadamente la mitad del tiempo se ve un recurso. Cada recurso dura entre 1,5 y 2,5 s.
+1. La voz de las tomas suena continua y lo que se ve es la persona hablando. Un recurso la tapa solo mientras
+   enseña lo que ella está diciendo; dura entre 1,5 y 2,5 s y después vuelve la persona.
 2. Se sigue el orden del guion. Si una frase tiene varias tomas, elige la más completa y limpia
    (sin errores, sin cortes, sin risas) y normalmente la última buena.
-3. Recorta el principio y el final de cada toma: empieza en la primera palabra útil y acaba en la última.
+3. Cada toma empieza al principio de una frase y acaba al final de una frase: nunca a mitad. Si hay que acortar,
+   quita frases enteras. Fuera lo que sobra antes de la primera frase y después de la última.
    Marca para eliminar coletillas y titubeos ("eh", "pues", repeticiones) si están entre frases.
 4. Subtítulos: usa los subtítulos escritos tal cual (no los traduzcas ni los cambies). Cada línea se
    ancla a las palabras de la toma que dicen lo mismo (aunque estén en otro idioma). No uses las líneas
@@ -40,13 +41,16 @@ plan en JSON que un motor de render ejecuta tal cual.
    conservas lleva subtítulo: si el documento no cubre una parte (una frase que no tiene o que se dijo
    de otra forma), escribe tú esas líneas en el idioma del documento, con su estilo y con los nombres
    propios como en el guion, y márcalas con "origen": "ia".
-5. Estilo "enfasis" (mayúsculas condensadas + palabra gigante de transición) para preguntas,
+5. Estilo "enfasis" (mayúsculas condensadas) para preguntas,
    cifras, lemas y frases clave; el resto "normal". Aprox. 1 de cada 3 líneas en énfasis, nunca dos seguidas
-   salvo preguntas encadenadas. En cada "enfasis" pon en "destello" UNA palabra corta y potente de esa
-   línea: es la que se ve gigante (las demás no caben).
-6. Recursos: elige el que mejor ilustra lo que se dice en ese momento (según el guion y lo que se ve).
-   No repitas un recurso salvo necesidad. No dejes más de ~6 s seguidos de persona hablando sin recurso,
-   aunque ese tramo no tenga subtítulo (ancla el recurso a una palabra de la toma). Los recursos con voz de fondo de otras personas no tapan la toma.
+   salvo preguntas encadenadas. El énfasis es el estilo de esa línea, no un texto más: lo que ya dice un
+   subtítulo no se escribe otra vez como título, "clave" ni frase destacada.
+6. Recursos: antes de poner uno, compara lo que se dice en ese momento con lo que se ve en él (su descripción y
+   los fotogramas). Va solo si enseña eso mismo: el lugar, la persona, el objeto o la acción que se nombra, o lo
+   que pide el guion ahí. Escríbelo en "motivo". Si ninguno encaja, no pongas ninguno: es mejor ver a la persona
+   que un plano que no viene a cuento. No uses planos solo para rellenar ni repitas un recurso.
+   Una foto tapa a quien habla solo si la voz nombra lo que sale en ella. No tapes a la persona con otra
+   persona hablando a cámara.
 7. El lema final del guion cierra el vídeo, dicho a cámara (no lo tapes con recurso).
 
 {reglas_plantilla}
@@ -64,7 +68,7 @@ Devuelve SOLO un JSON con esta forma:
     {"texto": "Gauza bat azaldu nahi dizut:", "toma": 0, "desde": 0, "hasta": 5, "estilo": "normal"},
     // toma = índice en "tomas"; desde/hasta = índices de palabra de esa toma
     // estilo: normal | enfasis | clave (palabra clave grande, sin palabra gigante)
-    // en "enfasis": "destello": "PALABRA" (la palabra gigante); si la línea no viene del documento: "origen": "ia"
+    // si la línea no viene del documento: "origen": "ia"
     // opcionales: "posicion": arriba|centro|abajo|auto; "apilar": "grupo" (líneas consecutivas que se acumulan,
     //   p. ej. enumeraciones) y "apilar_hacia": "arriba" si cada línea nueva entra encima de la anterior
   ],
@@ -72,11 +76,12 @@ Devuelve SOLO un JSON con esta forma:
   //   {"clip": "IMG_8400", "desde_seg": 1.0, "dur": 2.0, "audio": "silencio"}   // audio: silencio | ambiente
   //   el corte se ajusta solo al pulso de la música; un subtítulo sobre un plano: {"texto": "...", "toma": 3}
   "recursos": [
-    {"clip": "IMG_8355", "subtitulo": 2, "desde_seg": 1.2},
+    {"clip": "IMG_8355", "subtitulo": 2, "desde_seg": 1.2, "motivo": "dice «la plaza» y se ve la plaza"},
+    // motivo (obligatorio): qué se dice ahí y qué se ve en el recurso
     // cubre la imagen durante el subtítulo indicado; desde_seg = segundo del clip donde empieza (usa mejor_tramo si dudas)
-    {"clip": "IMG_8430", "toma": 12, "palabra": 3, "dur": 2.0, "desde_seg": 0.5},
+    {"clip": "IMG_8430", "toma": 12, "palabra": 3, "dur": 2.0, "desde_seg": 0.5, "motivo": "..."},
     // para tramos sin subtítulo: empieza en esa palabra de la toma y dura "dur" segundos
-    {"clip": "foto_1937", "toma": 1, "palabra": 10, "dur": 2.5, "efecto": "bn"}
+    {"clip": "foto_1937", "toma": 1, "palabra": 10, "dur": 2.5, "efecto": "bn", "motivo": "..."}
     // "efecto": "bn" = blanco y negro con contraste (fotos o planos de archivo)
     // "garabato": "corazon"|"circulo"|"subrayado" = trazo blanco dibujado a mano sobre el recurso,
     //   "garabato_pos": [x, y] (0-1) centrado en lo que se quiere señalar. Con moderación (1 de cada 4-5 recursos).

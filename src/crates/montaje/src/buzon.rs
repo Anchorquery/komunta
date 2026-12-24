@@ -11,19 +11,29 @@
 //!
 //! What a folder asks for is its `pedido.txt` ([`PedidoBuzon`]); where it
 //! stands is its own `estado.json` ([`crate::estado`]), so it can be seen
-//! from Drive itself. This module decides which folders are ready; running
-//! the montage is the app's.
+//! from Drive itself. A folder whose plan ran into Gemini's daily quota
+//! waits for it ([`esperar_cuota`]) and is ready again once it renews; the
+//! date is in its `estado.json`, so a restart does not lose it. This module
+//! decides which folders are ready; running the montage is the app's.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde_json::{Map, json};
+use chrono::{DateTime, Local, Utc};
+use serde_json::{Map, Value, json};
 
-use crate::estado;
+use crate::estado::{self, ESPERANDO_CUOTA, Renovacion};
 
 /// A folder with no change for this long has finished syncing.
 pub const ESTABLE: Duration = Duration::from_secs(60);
+
+/// The least a folder waits for the quota, whatever the date it renews on
+/// says: twice as long after each try in a row that finds none...
+const ESPERA_CUOTA: Duration = Duration::from_secs(15 * 60);
+
+/// ...up to this.
+const ESPERA_CUOTA_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// The file a folder asks with.
 pub const PEDIDO: &str = "pedido.txt";
@@ -133,9 +143,55 @@ fn lista(carpeta: &Path, ahora: SystemTime) -> bool {
     if ACABADOS.contains(&estado.as_str()) && !pedido_nuevo(carpeta) {
         return false;
     }
+    // One waiting for the quota, until it renews or its request is saved
+    // again. With no date it can read, it is tried: that writes a new one.
+    if estado == ESPERANDO_CUOTA
+        && !pedido_nuevo(carpeta)
+        && estado::cuota_hasta(carpeta).is_some_and(|hasta| hasta > DateTime::<Utc>::from(ahora))
+    {
+        return false;
+    }
     ultimo_cambio(carpeta).is_none_or(|cambio| {
         ahora.duration_since(cambio).unwrap_or_default() >= ESTABLE
     })
+}
+
+/// Leaves `carpeta` waiting for the quota, which renews at `renovacion`:
+/// its `estado.json` says why ("motivo"), until when ("reanudar") and how
+/// many tries in a row found none ("intentos_cuota"). Never ready again
+/// sooner than [`ESPERA_CUOTA`] after `ahora`, so a date already past does
+/// not have it tried over and over. Returns when it will be.
+pub fn esperar_cuota(carpeta: &Path, renovacion: Renovacion, ahora: SystemTime) -> io::Result<Renovacion> {
+    let intentos = estado::leer(carpeta)
+        .get("intentos_cuota")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let veces = 1u32 << (intentos - 1).min(8);
+    let minimo = (ESPERA_CUOTA * veces).min(ESPERA_CUOTA_MAX);
+    let reanudar = renovacion.max(DateTime::<Local>::from(ahora + minimo).fixed_offset());
+    let mut extra = Map::new();
+    extra.insert(
+        "motivo".into(),
+        json!(format!(
+            "Se acabó la cuota diaria gratuita de Gemini. Se reintenta solo a partir del {}. \
+             Para probar antes, vuelve a guardar {PEDIDO}.",
+            reanudar.format("%d/%m a las %H:%M")
+        )),
+    );
+    extra.insert("intentos_cuota".into(), json!(intentos));
+    extra.insert("error".into(), Value::Null);
+    estado::esperar_cuota(carpeta, reanudar, extra)?;
+    Ok(reanudar)
+}
+
+/// The fields of a folder that no longer waits for the quota, to set with
+/// its next state.
+pub fn sin_espera() -> Map<String, Value> {
+    ["motivo", "reanudar", "intentos_cuota"]
+        .into_iter()
+        .map(|campo| (campo.to_owned(), Value::Null))
+        .collect()
 }
 
 /// The folder's state word; "nuevo" when it has none.
@@ -343,6 +399,64 @@ mod tests {
         let buzon = buzon("repetir");
         let carpeta = carpeta(&buzon, "video", true);
         estado::guardar(&carpeta, "error", Map::new()).unwrap();
+        // Coarse clocks: make the request clearly newer than the state.
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(carpeta.join(PEDIDO), "plantilla: entrevista\n").unwrap();
+        assert_eq!(buzon.pendientes(luego()), [carpeta]);
+        let _ = std::fs::remove_dir_all(&buzon.raiz);
+    }
+
+    #[test]
+    fn a_folder_out_of_quota_is_ready_again_only_once_it_renews() {
+        let buzon = buzon("cuota");
+        let carpeta = carpeta(&buzon, "video", true);
+        let ahora = luego();
+        let hora = Duration::from_secs(60 * 60);
+        let renovacion = DateTime::<Local>::from(ahora + 10 * hora).fixed_offset();
+        assert_eq!(esperar_cuota(&carpeta, renovacion, ahora).unwrap(), renovacion);
+
+        let datos = estado::leer(&carpeta);
+        assert_eq!(datos["estado"], ESPERANDO_CUOTA);
+        assert_eq!(datos["intentos_cuota"], 1);
+        let motivo = datos["motivo"].as_str().unwrap();
+        assert!(motivo.contains(&renovacion.format("%d/%m a las %H:%M").to_string()), "{motivo}");
+
+        assert!(buzon.pendientes(ahora + 9 * hora).is_empty());
+        // The app started again: it still waits, and is not taken up as new.
+        let otra_vez = Buzon::en(buzon.raiz.clone());
+        assert_eq!(otra_vez.reanudar_interrumpidos().unwrap(), 0);
+        assert!(otra_vez.pendientes(ahora + 9 * hora).is_empty());
+        assert_eq!(otra_vez.pendientes(ahora + 10 * hora), [carpeta]);
+        let _ = std::fs::remove_dir_all(&buzon.raiz);
+    }
+
+    #[test]
+    fn a_renewal_already_past_is_not_tried_over_and_over() {
+        let buzon = buzon("cuota-pasada");
+        let carpeta = carpeta(&buzon, "video", true);
+        let ahora = luego();
+        let pasada = DateTime::<Local>::from(ahora - Duration::from_secs(60)).fixed_offset();
+        let espera = |ahora: SystemTime| {
+            let reanudar = esperar_cuota(&carpeta, pasada, ahora).unwrap();
+            assert!(buzon.pendientes(ahora + Duration::from_secs(10 * 60)).is_empty());
+            (reanudar.with_timezone(&Utc) - DateTime::<Utc>::from(ahora)).num_minutes()
+        };
+        let esperas: Vec<i64> = (0..7).map(|_| espera(ahora)).collect();
+        assert_eq!(esperas, [15, 30, 60, 120, 240, 360, 360]);
+        // A folder that got its plan starts counting again.
+        estado::guardar(&carpeta, "listo", sin_espera()).unwrap();
+        assert_eq!(espera(ahora), 15);
+        let _ = std::fs::remove_dir_all(&buzon.raiz);
+    }
+
+    #[test]
+    fn saving_the_request_again_does_not_wait_for_the_quota() {
+        let buzon = buzon("cuota-pedido");
+        let carpeta = carpeta(&buzon, "video", true);
+        let ahora = luego();
+        let renovacion = DateTime::<Local>::from(ahora + Duration::from_secs(24 * 60 * 60)).fixed_offset();
+        esperar_cuota(&carpeta, renovacion, ahora).unwrap();
+        assert!(buzon.pendientes(ahora).is_empty());
         // Coarse clocks: make the request clearly newer than the state.
         std::thread::sleep(Duration::from_millis(1100));
         std::fs::write(carpeta.join(PEDIDO), "plantilla: entrevista\n").unwrap();

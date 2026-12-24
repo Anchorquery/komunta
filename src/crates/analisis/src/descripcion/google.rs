@@ -118,6 +118,9 @@ pub struct Ritmo {
     /// Before each round of every model, in seconds; the first is
     /// usually 0.
     pub rondas: &'static [u64],
+    /// Whether a per-minute limit is waited out (up to 90 s) rather than
+    /// left for the next model.
+    pub espera_minuto: bool,
 }
 
 impl Ritmo {
@@ -126,13 +129,16 @@ impl Ritmo {
     pub const PACIENTE: Ritmo = Ritmo {
         saturado: &[8],
         rondas: &[0, 30, 90],
+        espera_minuto: true,
     };
 
-    /// A person waiting in a chat: tries again after 1 s and 3 s, then the
-    /// next model, and one round only.
+    /// A person waiting in a chat: a model that is overloaded or over its
+    /// limit gives way to the next at once - Google may take a minute to
+    /// say so each time - and the round is repeated once, 2 s later.
     pub const CONVERSACION: Ritmo = Ritmo {
-        saturado: &[1, 3],
-        rondas: &[0],
+        saturado: &[],
+        rondas: &[0, 2],
+        espera_minuto: false,
     };
 }
 
@@ -186,6 +192,7 @@ pub fn con_ritmo<T>(
                         cuota.marcar_agotado(modelo, &fallo.texto);
                         break;
                     }
+                    Clase::LimitePorMinuto if !ritmo.espera_minuto => break,
                     Clase::LimitePorMinuto => dormir(cuota::espera_por_minuto(&fallo.texto)),
                     Clase::Saturado => match ritmo.saturado.get(intento - 1) {
                         Some(&segundos) => dormir(Duration::from_secs(segundos)),
@@ -217,6 +224,7 @@ fn recortar(texto: &str) -> String {
 }
 
 /// Google's API with a key.
+#[derive(Clone)]
 pub struct Gemini {
     clave: String,
     agente: ureq::Agent,
@@ -394,6 +402,29 @@ mod tests {
     }
 
     #[test]
+    fn in_a_chat_a_busy_model_gives_way_at_once() {
+        for ocupado in [fallo(503, "UNAVAILABLE"), fallo(429, "per minute")] {
+            let cuota = cuota("conversacion");
+            let modelos = ["flash".to_owned(), "pro".to_owned()];
+            let pedidos = RefCell::new(Vec::new());
+            let esperado = RefCell::new(Duration::ZERO);
+            let respuesta = con_ritmo(
+                &cuota,
+                &modelos,
+                Ritmo::CONVERSACION,
+                |modelo| {
+                    pedidos.borrow_mut().push(modelo.to_owned());
+                    if modelo == "flash" { Err(ocupado.clone()) } else { Ok("hecho") }
+                },
+                |tiempo| *esperado.borrow_mut() += tiempo,
+            );
+            assert_eq!(respuesta, Ok("hecho"));
+            assert_eq!(*pedidos.borrow(), ["flash", "pro"]);
+            assert_eq!(*esperado.borrow(), Duration::ZERO);
+        }
+    }
+
+    #[test]
     fn a_model_out_of_quota_gives_way_to_the_next() {
         let cuota = cuota("siguiente");
         let modelos = ["flash".to_owned(), "pro".to_owned()];
@@ -447,27 +478,24 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_tries_an_overloaded_model_after_one_and_three_seconds_then_the_next() {
-        let cuota = cuota("conversacion");
+    fn a_chat_goes_round_every_overloaded_model_twice_and_then_says_so() {
+        let cuota = cuota("conversacion-rondas");
         let modelos = ["flash".to_owned(), "lite".to_owned()];
         let pedidos = RefCell::new(Vec::new());
         let esperas = RefCell::new(Vec::new());
-        let respuesta = con_ritmo(
+        let respuesta: Result<(), _> = con_ritmo(
             &cuota,
             &modelos,
             Ritmo::CONVERSACION,
             |modelo| {
                 pedidos.borrow_mut().push(modelo.to_owned());
-                match modelo {
-                    "flash" => Err(fallo(503, "high demand")),
-                    _ => Ok("hecho"),
-                }
+                Err(fallo(503, "high demand"))
             },
             |espera| esperas.borrow_mut().push(espera.as_secs()),
         );
-        assert_eq!(respuesta, Ok("hecho"));
-        assert_eq!(*pedidos.borrow(), ["flash", "flash", "flash", "lite"]);
-        assert_eq!(*esperas.borrow(), [0, 1, 3]);
+        assert_eq!(respuesta, Err(ErrorGemini::Saturado));
+        assert_eq!(*pedidos.borrow(), ["flash", "lite", "flash", "lite"]);
+        assert_eq!(*esperas.borrow(), [0, 2]);
     }
 
     fn sin_respuesta() -> Fallo {

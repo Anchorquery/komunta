@@ -150,6 +150,8 @@ export component TitleBar inherits Rectangle {
     callback export-clicked();
     /// Komunta: "Armar montaje", the AI montage wizard over the project.
     callback montage-clicked();
+    /// Komunta: a picture or a clip made with AI.
+    callback generate-clicked();
     /// Komunta: the assistant's chat, shown or put away.
     callback assistant-clicked();
 
@@ -316,6 +318,16 @@ export component TitleBar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { root.montage-clicked(); }
                 }
+            }
+        }
+
+        // Komunta: a picture or a clip made with AI, beside the montage.
+        if !root.minimal: VerticalLayout {
+            alignment: center;
+            padding-left: 4px;
+            HeaderIconButton {
+                glyph: Glyph.film;
+                clicked => { root.generate-clicked(); }
             }
         }
 

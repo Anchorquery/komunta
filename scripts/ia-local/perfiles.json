@@ -135,13 +135,13 @@
           "carpeta": "frame_interpolation",
           "archivo": "film_net_fp16.safetensors",
           "url": "https://huggingface.co/Comfy-Org/frame_interpolation/resolve/main/frame_interpolation/film_net_fp16.safetensors",
-          "bytes": null
+          "bytes": 68882302
         },
         {
           "carpeta": "background_removal",
           "archivo": "birefnet.safetensors",
           "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors",
-          "bytes": null
+          "bytes": 444473596
         }
       ]
     },

@@ -19,10 +19,10 @@ use concat_project::model::{
 };
 
 use crate::Error;
-use crate::entrada::Trabajo;
+use crate::entrada::{Analisis, Nivel, Trabajo};
 use crate::garabatos;
 use crate::kit::{EstiloTexto, Kit};
-use crate::linea::{Linea, Sub};
+use crate::linea::{Linea, Sub, Trozo};
 use crate::receta::Encuadre;
 use crate::sondeo::Sondeo;
 
@@ -93,6 +93,37 @@ const EFECTO_BN: &str = "concat.high-contrast-mono";
 /// How far the music drops under the voice.
 const DUCKING: f64 = 0.35;
 
+/// The loudness the voice is brought to, in LUFS: what the platforms play at.
+const OBJETIVO_LUFS: f64 = -14.0;
+/// However high the takes' peaks, the voice does not go under this.
+const OBJETIVO_MINIMO: f64 = -18.0;
+/// What is left free above the highest peak, in dB: nothing limits the
+/// export's mix.
+const MARGEN_PICO: f64 = -1.5;
+/// The most a take is raised, or lowered, in dB.
+const GANANCIA_MAX: f64 = 12.0;
+
+/// Seconds the sound of a cut takes to come and go, so it does not click.
+const MICROFUNDIDO: f64 = 0.025;
+
+/// How much of a still a second of its slow zoom takes in...
+const ZOOM_POR_SEGUNDO: f64 = 0.025;
+/// ...never less than this, or it would look still...
+const ZOOM_MINIMO: f64 = 0.04;
+/// ...nor more, or it would look rushed.
+const ZOOM_MAXIMO: f64 = 0.12;
+
+/// Seconds a turn of the music and the next one sound together.
+const UNION: f64 = 0.5;
+/// How long each of the two takes to go and to come: with both halfway
+/// down where they cross, the music is as loud there as anywhere else.
+const FUNDIDO_UNION: f64 = UNION * std::f64::consts::FRAC_1_SQRT_2;
+/// Music shorter than this is a jingle, not a track to repeat.
+const MUSICA_MINIMA: f64 = 4.0;
+/// The last turn of the music is not shorter than this: its beginning would
+/// run into its end.
+const VUELTA_MINIMA: f64 = 3.0;
+
 /// Lanes, bottom first. Captions take as many lanes as overlap needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Capa {
@@ -102,7 +133,8 @@ enum Capa {
     Garabatos,
     Texto(usize),
     Gigante,
-    Musica,
+    /// Two when the music repeats: each turn comes in over the last.
+    Musica(usize),
 }
 
 /// Ids the way the editor mints them: one counter shared by every prefix.
@@ -345,8 +377,12 @@ fn linea_de_tiempo(
         }
     };
 
+    // The stills, by their place in `clips`, with what frames them.
+    let mut fotos: Vec<(usize, (f64, f64), Option<(f64, f64)>)> = Vec::new();
+
     // The voice line.
-    for trozo in &linea.trozos {
+    let volumenes = volumenes(&trabajo.analisis, linea);
+    for (n, trozo) in linea.trozos.iter().enumerate() {
         let (media_id, tam) = bin.del_trabajo(ids, trabajo, &trozo.clip, &trozo.ruta);
         let kind = if trozo.imagen {
             ClipKind::Image
@@ -370,9 +406,27 @@ fn linea_de_tiempo(
                 Some("ambiente") => clip.volume = 0.35,
                 _ => clip.muted = Some(true),
             }
+        } else if !trozo.imagen {
+            clip.volume = volumenes.get(trozo.clip.as_str()).copied().unwrap_or(1.0);
+            let fundido = MICROFUNDIDO.min(clip.duration / 4.0);
+            let sigue = |antes: Option<&Trozo>, despues: Option<&Trozo>| {
+                antes.zip(despues).is_some_and(|(a, b)| {
+                    a.clip == b.clip && (b.ini - a.fin).abs() < 1e-3 && (b.t - (a.t + a.fin - a.ini)).abs() < 1e-3
+                })
+            };
+            let anterior = n.checked_sub(1).and_then(|n| linea.trozos.get(n));
+            if !sigue(anterior, Some(trozo)) {
+                clip.fade_in = fundido;
+            }
+            if !sigue(Some(trozo), linea.trozos.get(n + 1)) {
+                clip.fade_out = fundido;
+            }
         }
         clip.video_effects = efectos(&trozo.efecto);
-        encuadrar(&mut clip, tam, centro(&trozo.clip), frame, opciones.encuadre);
+        encuadrar(&mut clip, tam, centro(&trozo.clip), frame, opciones.encuadre, trozo.imagen);
+        if trozo.imagen {
+            fotos.push((clips.len(), tam, centro(&trozo.clip)));
+        }
         clips.push((Capa::Voz, clip));
     }
 
@@ -404,7 +458,7 @@ fn linea_de_tiempo(
                 clip.blend = "screen".to_owned();
                 clip.opacity = kit.destello.clamp(0.0, 1.0);
                 clip.muted = Some(true);
-                encuadrar(&mut clip, tam, None, frame, opciones.encuadre);
+                encuadrar(&mut clip, tam, None, frame, opciones.encuadre, false);
                 clips.push((Capa::Destello, clip));
                 t += largo;
             }
@@ -434,7 +488,10 @@ fn linea_de_tiempo(
             clip.muted = Some(true);
         }
         clip.video_effects = efectos(&recurso.efecto);
-        encuadrar(&mut clip, tam, centro(&recurso.clip), frame, opciones.encuadre);
+        encuadrar(&mut clip, tam, centro(&recurso.clip), frame, opciones.encuadre, recurso.imagen);
+        if recurso.imagen {
+            fotos.push((clips.len(), tam, centro(&recurso.clip)));
+        }
         clips.push((Capa::Recursos, clip));
 
         if let Some(forma) = &recurso.garabato
@@ -462,6 +519,12 @@ fn linea_de_tiempo(
             );
             clips.push((Capa::Garabatos, marca));
         }
+    }
+
+    // A slow zoom over every still: in, then out, then in, as they play.
+    fotos.sort_by(|a, b| clips[a.0].1.start.total_cmp(&clips[b.0].1.start));
+    for (n, (sitio, tam, centro)) in fotos.into_iter().enumerate() {
+        zoom_lento(&mut clips[sitio].1, tam, centro, frame, n % 2 == 0);
     }
 
     // Captions, piled lines included.
@@ -503,7 +566,9 @@ fn linea_de_tiempo(
             y += desplazamiento * alto_linea;
             fin = linea.subtitulos[ultimo].fin;
         }
-        let gigante = opciones.gigante && sub.estilo == "enfasis";
+        // Word by word, each is already on its own: no flash, no fades.
+        let sueltas = sub.apariciones();
+        let gigante = opciones.gigante && sub.estilo == "enfasis" && sueltas.is_empty();
         let (estilo, inicio) = match sub.estilo.as_str() {
             "enfasis" if gigante => (&kit.texto.enfasis, sub.ini + sub.retraso()),
             "enfasis" => (&kit.texto.enfasis, sub.ini),
@@ -530,27 +595,36 @@ fn linea_de_tiempo(
             ];
             clips.push((Capa::Gigante, destello));
         }
-        let mut clip = Clip::blank(
-            ids.next("c"),
-            "",
-            ClipKind::Text,
-            texto,
-            inicio,
-            fin - inicio,
-        );
-        clip.offset_y = y - 0.5;
-        clip.text = Some(estilo_de(estilo, texto));
-        if sub.estilo == "enfasis" {
-            clip.fade_in = 0.08;
-            clip.fade_out = 0.08;
+        let enteras = sueltas.is_empty();
+        let vistas = if enteras {
+            vec![(inicio, fin, texto.to_owned())]
+        } else {
+            sueltas
+        };
+        for (inicio, fin, texto) in vistas {
+            let mut clip = Clip::blank(
+                ids.next("c"),
+                "",
+                ClipKind::Text,
+                texto.as_str(),
+                inicio,
+                fin - inicio,
+            );
+            clip.offset_y = y - 0.5;
+            clip.text = Some(estilo_de(estilo, &texto));
+            if enteras && sub.estilo == "enfasis" {
+                clip.fade_in = 0.08;
+                clip.fade_out = 0.08;
+            }
+            textos.push(clip);
         }
-        textos.push(clip);
     }
     for (carril, clip) in carriles(textos) {
         clips.push((Capa::Texto(carril), clip));
     }
 
-    // Music, dropping under the voice.
+    // Music, dropping under the voice, and again from its start when it is
+    // shorter than the montage.
     if let Some(musica) = &linea.musica {
         let del_kit = musica.clip == "musica_kit";
         let ruta = if del_kit {
@@ -571,17 +645,37 @@ fn linea_de_tiempo(
                 .duracion(&media_id)
                 .filter(|d| *d > 0.0)
                 .unwrap_or(f64::INFINITY);
-            let dur = linea.duracion_voz.min(total - musica.desde_seg);
-            if dur > 0.0 {
-                let mut clip =
-                    Clip::blank(ids.next("c"), "", ClipKind::Audio, &musica.clip, 0.0, dur);
-                clip.media_id = media_id;
-                clip.source_start = musica.desde_seg;
+            let pulsos = trabajo
+                .analisis
+                .audios
+                .iter()
+                .find(|a| a.id == musica.clip)
+                .map(|a| a.pulsos.as_slice())
+                .unwrap_or_default();
+            let vueltas = vueltas(linea.duracion_voz, total, musica.desde_seg, pulsos);
+            let voz = tramos_de_voz(linea, 0.45);
+            let mut pistas_musica: Vec<Clip> = Vec::new();
+            for (n, vuelta) in vueltas.iter().enumerate() {
+                let mut clip = Clip::blank(
+                    ids.next("c"),
+                    "",
+                    ClipKind::Audio,
+                    &musica.clip,
+                    vuelta.t,
+                    vuelta.dur,
+                );
+                clip.media_id = media_id.clone();
+                clip.source_start = vuelta.desde;
                 clip.volume = musica.volumen;
-                clip.fade_in = 0.6;
-                clip.fade_out = 1.2;
-                clip.keys = ducking(&tramos_de_voz(linea, 0.45), musica.volumen, dur);
-                clips.push((Capa::Musica, clip));
+                clip.fade_in = if n == 0 { 0.6 } else { FUNDIDO_UNION };
+                clip.fade_out = if n + 1 == vueltas.len() { 1.2 } else { FUNDIDO_UNION };
+                let aqui: Vec<(f64, f64)> =
+                    voz.iter().map(|(a, b)| (a - vuelta.t, b - vuelta.t)).collect();
+                clip.keys = ducking(&aqui, musica.volumen, vuelta.dur);
+                pistas_musica.push(clip);
+            }
+            for (carril, clip) in carriles(pistas_musica) {
+                clips.push((Capa::Musica(carril), clip));
             }
         }
     }
@@ -668,7 +762,7 @@ fn tarjeta(
     let mut clip = Clip::blank(ids.next("c"), "", kind, nombre, 0.0, duracion);
     clip.media_id = media_id;
     // A card is shown whole: its picture is the brand's.
-    encuadrar(&mut clip, tam, None, frame, Encuadre::FondoBorroso);
+    encuadrar(&mut clip, tam, None, frame, Encuadre::FondoBorroso, false);
     if kit.fundido {
         let entrada = (FUNDIDO / duracion).min(0.3);
         clip.keys = vec![
@@ -769,6 +863,90 @@ fn tramos_de_voz(linea: &Linea, junta: f64) -> Vec<(f64, f64)> {
     tramos
 }
 
+/// The volume that evens out the takes the line speaks with, by clip:
+/// all to one loudness, [`OBJETIVO_LUFS`] or as near as their peaks allow.
+/// A take nobody measured is not here, and plays as it was recorded.
+fn volumenes<'a>(analisis: &'a Analisis, linea: &Linea) -> HashMap<&'a str, f64> {
+    let tomas: Vec<(&str, Nivel)> = analisis
+        .clips
+        .iter()
+        .filter(|clip| linea.trozos.iter().any(|t| !t.plano && t.clip == clip.id))
+        .filter_map(|clip| Some((clip.id.as_str(), clip.nivel?)))
+        .collect();
+    let objetivo = tomas
+        .iter()
+        .map(|(_, nivel)| nivel.lufs + MARGEN_PICO - nivel.pico_db)
+        .fold(OBJETIVO_LUFS, f64::min)
+        .max(OBJETIVO_MINIMO);
+    tomas
+        .into_iter()
+        .map(|(id, nivel)| {
+            let ganancia = (objetivo - nivel.lufs)
+                .min(MARGEN_PICO - nivel.pico_db)
+                .clamp(-GANANCIA_MAX, GANANCIA_MAX);
+            (id, 10f64.powf(ganancia / 20.0))
+        })
+        .collect()
+}
+
+/// One turn of the music.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Vuelta {
+    /// Start on the timeline.
+    t: f64,
+    /// Start in the track.
+    desde: f64,
+    /// Length.
+    dur: f64,
+}
+
+/// The music laid under `hasta` seconds of montage: a track of `total`
+/// seconds from `desde` on, and again from its start each time it ends.
+/// Each turn comes in [`UNION`] seconds before the last goes, on the beat
+/// when the analysis heard the track's (`pulsos`). Long enough a track is
+/// one turn; so is one of unknown length (`total` infinite), and a jingle.
+fn vueltas(hasta: f64, total: f64, desde: f64, pulsos: &[f64]) -> Vec<Vuelta> {
+    if total - desde >= hasta || total < MUSICA_MINIMA {
+        let dur = hasta.min(total - desde);
+        return if dur > 0.0 {
+            vec![Vuelta { t: 0.0, desde, dur }]
+        } else {
+            Vec::new()
+        };
+    }
+    // Started too near its end, or past it: from the top.
+    let mut desde = if total - desde < MUSICA_MINIMA { 0.0 } else { desde.max(0.0) };
+    let mut t = 0.0;
+    let mut vueltas = Vec::new();
+    while hasta - t > total - desde + 1e-6 {
+        // Where the next turn starts, in this one's seconds: as late as the
+        // track goes, but leaving the last turn time to be heard.
+        let limite = (total - UNION).min(desde + hasta - t - VUELTA_MINIMA);
+        let salida = al_compas(pulsos, limite)
+            .filter(|s| *s >= desde + 2.0 * UNION)
+            .unwrap_or(limite);
+        vueltas.push(Vuelta { t, desde, dur: salida + UNION - desde });
+        t += salida - desde;
+        desde = 0.0;
+    }
+    vueltas.push(Vuelta { t, desde, dur: (hasta - t).min(total - desde) });
+    vueltas
+}
+
+/// The last second of a track, up to `limite`, at which starting it again
+/// keeps the beat: its first beat falls where one of its own was due, a
+/// whole number of four-beat bars on. None when there is none near.
+fn al_compas(pulsos: &[f64], limite: f64) -> Option<f64> {
+    const CERCA: f64 = 8.0;
+    let primero = *pulsos.first()?;
+    pulsos
+        .iter()
+        .step_by(4)
+        .map(|p| p - primero)
+        .filter(|s| *s <= limite && *s >= limite - CERCA)
+        .max_by(f64::total_cmp)
+}
+
 /// Volume keys that drop the music to [`DUCKING`] of its level while
 /// someone speaks: down in 20 ms, back up in 400, as the engine's
 /// compressor did.
@@ -867,12 +1045,16 @@ fn encuadrar(
     centro: Option<(f64, f64)>,
     frame: (f64, f64),
     encuadre: Encuadre,
+    foto: bool,
 ) {
     let ((sw, sh), (w, h)) = (tam, frame);
     if sw <= 0.0 || sh <= 0.0 {
         return;
     }
-    if encuadre == Encuadre::FondoBorroso && (sw / sh) / (w / h) < 0.6 {
+    let forma = (sw / sh) / (w / h);
+    // A wide still is a poster, a group, a document: filling a tall frame
+    // would leave a third of it. Whole too, over its own blur.
+    if encuadre == Encuadre::FondoBorroso && (forma < 0.6 || (foto && forma > 1.0 / 0.6)) {
         clip.background = Some(Background::Blur {
             amount: Background::DEFAULT_BLUR,
         });
@@ -882,17 +1064,59 @@ fn encuadrar(
         return;
     };
     clip.scale = escala;
+    (clip.offset_x, clip.offset_y) = mirada(tam, centro, frame, escala);
+}
+
+/// Where a picture of size `tam` drawn at `escala` goes so that `centro` is
+/// centred across and at 40 % from the top, as far as the picture reaches:
+/// the frame never shows past an edge it covers.
+fn mirada(
+    tam: (f64, f64),
+    centro: Option<(f64, f64)>,
+    frame: (f64, f64),
+    escala: f64,
+) -> (f64, f64) {
+    let ((sw, sh), (w, h)) = (tam, frame);
     let ajuste = (w / sw).min(h / sh) * escala;
     let (dw, dh) = (sw * ajuste, sh * ajuste);
     let (cx, cy) = centro.unwrap_or((0.5, 0.42));
     // Pixels cut off the left and the top, held inside the picture.
     let x = (cx * dw - w / 2.0).clamp(0.0, (dw - w).max(0.0));
     let y = (cy * dh - h * 0.4).clamp(0.0, (dh - h).max(0.0));
-    if dw > w + 0.5 {
-        clip.offset_x = (dw / 2.0 - x - w / 2.0) / w;
+    let dx = if dw > w + 0.5 { (dw / 2.0 - x - w / 2.0) / w } else { 0.0 };
+    let dy = if dh > h + 0.5 { (dh / 2.0 - y - h / 2.0) / h } else { 0.0 };
+    (dx, dy)
+}
+
+/// A still's slow zoom, towards its face or away from it: keys between the
+/// size `encuadrar` gave it, the smallest it ever has, and a little more.
+/// Size and place both move in a straight line, and so does the room the
+/// picture has to spare: inside the frame at both ends, it is all the way.
+/// Taking the keys off leaves the still as it was framed.
+fn zoom_lento(
+    clip: &mut Clip,
+    tam: (f64, f64),
+    centro: Option<(f64, f64)>,
+    frame: (f64, f64),
+    hacia_dentro: bool,
+) {
+    if tam.0 <= 0.0 || tam.1 <= 0.0 {
+        return;
     }
-    if dh > h + 0.5 {
-        clip.offset_y = (dh / 2.0 - y - h / 2.0) / h;
+    let zoom = (clip.duration * ZOOM_POR_SEGUNDO).clamp(ZOOM_MINIMO, ZOOM_MAXIMO);
+    let cerca = clip.scale * (1.0 + zoom);
+    let (x, y) = mirada(tam, centro, frame, cerca);
+    for (propiedad, lejos, cerca) in [
+        (KeyProperty::Scale, clip.scale, cerca),
+        (KeyProperty::OffsetX, clip.offset_x, x),
+        (KeyProperty::OffsetY, clip.offset_y, y),
+    ] {
+        if (cerca - lejos).abs() < 1e-9 {
+            continue;
+        }
+        let (de, a) = if hacia_dentro { (lejos, cerca) } else { (cerca, lejos) };
+        clip.keys.push(llave(propiedad, 0.0, de));
+        clip.keys.push(llave(propiedad, 1.0, a));
     }
 }
 
@@ -910,6 +1134,74 @@ fn fraccion(fps: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entrada::ClipAnalisis;
+
+    #[test]
+    fn takes_recorded_louder_and_quieter_end_up_alike() {
+        let clip = |id: &str, nivel| ClipAnalisis {
+            id: id.into(),
+            nivel,
+            ..ClipAnalisis::default()
+        };
+        let analisis = Analisis {
+            clips: vec![
+                clip("A", Some(Nivel { lufs: -12.0, pico_db: -1.0 })),
+                clip("B", Some(Nivel { lufs: -18.0, pico_db: -6.0 })),
+                clip("C", None),
+                clip("sin usar", Some(Nivel { lufs: -40.0, pico_db: 0.0 })),
+            ],
+            ..Analisis::default()
+        };
+        let trozo = |id: &str| Trozo {
+            clip: id.into(),
+            ..Trozo::default()
+        };
+        let linea = Linea {
+            trozos: vec![trozo("A"), trozo("B"), trozo("C")],
+            ..Linea::default()
+        };
+        let volumenes = volumenes(&analisis, &linea);
+        let db = |id: &str| 20.0 * volumenes[id].log10();
+        // B peaks 12 dB over its loudness, so -14 would leave it at -2: it fits.
+        assert!((-12.0 + db("A") + 14.0).abs() < 1e-9);
+        assert!((-18.0 + db("B") + 14.0).abs() < 1e-9);
+        assert!(!volumenes.contains_key("C") && !volumenes.contains_key("sin usar"));
+    }
+
+    #[test]
+    fn no_take_is_raised_past_its_peak() {
+        let analisis = Analisis {
+            clips: vec![ClipAnalisis {
+                id: "A".into(),
+                nivel: Some(Nivel { lufs: -30.0, pico_db: -2.0 }),
+                ..ClipAnalisis::default()
+            }],
+            ..Analisis::default()
+        };
+        let linea = Linea {
+            trozos: vec![Trozo {
+                clip: "A".into(),
+                ..Trozo::default()
+            }],
+            ..Linea::default()
+        };
+        let volumen = volumenes(&analisis, &linea)["A"];
+        assert!((20.0 * volumen.log10() - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_wide_still_is_shown_whole_and_a_wide_video_fills_the_frame() {
+        for (foto, tam, entera) in [
+            (true, (1500.0, 1000.0), true),
+            (false, (1500.0, 1000.0), false),
+            (true, (1080.0, 1440.0), false),
+        ] {
+            let mut clip = Clip::blank("c".to_owned(), "", ClipKind::Image, "foto", 0.0, 2.0);
+            encuadrar(&mut clip, tam, None, (1080.0, 1920.0), Encuadre::FondoBorroso, foto);
+            assert_eq!(clip.background.is_some(), entera, "{tam:?} foto {foto}");
+            assert_eq!((clip.scale - 1.0).abs() < 1e-9, entera, "{tam:?} foto {foto}");
+        }
+    }
 
     #[test]
     fn a_wide_shot_in_a_tall_frame_keeps_the_face() {
@@ -920,6 +1212,7 @@ mod tests {
             Some((0.25, 0.5)),
             (1080.0, 1920.0),
             Encuadre::FondoBorroso,
+            false,
         );
         // Covering a 9:16 frame with 16:9 takes (16/9)^2 the fitted size.
         assert!((clip.scale - (16.0f64 / 9.0).powi(2)).abs() < 1e-3);
@@ -937,6 +1230,7 @@ mod tests {
             Some((0.1, 0.1)),
             (1080.0, 1920.0),
             Encuadre::FondoBorroso,
+            false,
         );
         assert_eq!(clip.scale, 1.0);
         assert_eq!((clip.offset_x, clip.offset_y), (0.0, 0.0));
@@ -951,6 +1245,7 @@ mod tests {
             None,
             (1920.0, 1080.0),
             Encuadre::FondoBorroso,
+            false,
         );
         assert_eq!(clip.scale, 1.0);
         assert!(matches!(clip.background, Some(Background::Blur { .. })));
@@ -965,6 +1260,7 @@ mod tests {
             Some((0.5, 0.3)),
             (1080.0, 1080.0),
             Encuadre::Llenar,
+            false,
         );
         assert!(clip.background.is_none());
         // Covering a square with 9:16 takes 16/9 the fitted size.
@@ -985,6 +1281,7 @@ mod tests {
             apilar: None,
             apilar_arriba: false,
             destello: destello.map(str::to_owned),
+            palabras: Vec::new(),
         }
     }
 
@@ -1035,5 +1332,246 @@ mod tests {
         assert_eq!(at(4.0), Some(0.2 * DUCKING));
         assert_eq!(at(4.4), Some(0.2));
         assert!(keys.windows(2).all(|p| p[0].at < p[1].at));
+    }
+
+    #[test]
+    fn a_track_long_enough_plays_once_from_where_the_plan_says() {
+        assert_eq!(vueltas(20.0, 60.0, 5.0, &[]), [Vuelta { t: 0.0, desde: 5.0, dur: 20.0 }]);
+        // Of unknown length, the same.
+        assert_eq!(
+            vueltas(20.0, f64::INFINITY, 0.0, &[]),
+            [Vuelta { t: 0.0, desde: 0.0, dur: 20.0 }]
+        );
+        // A jingle is not repeated.
+        assert_eq!(vueltas(20.0, 2.0, 0.0, &[]), [Vuelta { t: 0.0, desde: 0.0, dur: 2.0 }]);
+        assert!(vueltas(0.0, 60.0, 0.0, &[]).is_empty());
+    }
+
+    /// Each turn overlaps the next by [`UNION`], stays inside the track and
+    /// the last one ends with the montage.
+    fn comprobar_vueltas(vueltas: &[Vuelta], hasta: f64, total: f64) {
+        for v in vueltas {
+            assert!(v.desde >= 0.0 && v.desde + v.dur <= total + 1e-6, "{vueltas:?}");
+        }
+        for par in vueltas.windows(2) {
+            assert!((par[0].t + par[0].dur - par[1].t - UNION).abs() < 1e-9, "{vueltas:?}");
+        }
+        // Two lanes are enough: the turn before last is over.
+        for tres in vueltas.windows(3) {
+            assert!(tres[0].t + tres[0].dur <= tres[2].t, "{vueltas:?}");
+        }
+        let ultima = vueltas.last().unwrap();
+        assert!((ultima.t + ultima.dur - hasta).abs() < 1e-6, "{vueltas:?}");
+        assert!(vueltas.len() == 1 || ultima.dur >= VUELTA_MINIMA - 1e-9, "{vueltas:?}");
+    }
+
+    #[test]
+    fn a_short_track_repeats_to_the_end() {
+        for (hasta, total, desde) in [
+            (60.0, 25.0, 0.0),
+            (60.0, 25.0, 10.0),
+            // Only just too short, started by its end, and past it.
+            (25.2, 25.0, 0.0),
+            (60.0, 25.0, 24.0),
+            (60.0, 25.0, 90.0),
+            (30.0, 4.0, 0.0),
+        ] {
+            let vueltas = vueltas(hasta, total, desde, &[]);
+            assert!(vueltas.len() > 1, "{hasta} {total} {desde}: {vueltas:?}");
+            comprobar_vueltas(&vueltas, hasta, total);
+        }
+        assert_eq!(vueltas(60.0, 25.0, 10.0, &[])[0].desde, 10.0);
+        // From the top it is long enough.
+        assert_eq!(vueltas(20.0, 25.0, 24.0, &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_repeated_track_keeps_its_beat() {
+        // A beat every half second from 0.3 s: bars of two seconds.
+        let pulsos: Vec<f64> = (0..48).map(|n| 0.3 + 0.5 * f64::from(n)).collect();
+        let vueltas = vueltas(60.0, 25.0, 0.0, &pulsos);
+        comprobar_vueltas(&vueltas, 60.0, 25.0);
+        for par in vueltas.windows(2) {
+            let compases = (par[1].t - par[0].t) / 2.0;
+            assert!((compases - compases.round()).abs() < 1e-9, "{vueltas:?}");
+        }
+        assert!((vueltas[1].t - 22.0).abs() < 1e-9, "{vueltas:?}");
+    }
+
+    /// Where a still's edges are at `at`, as the spare picture past each
+    /// side of the frame, in pixels: none may go under zero.
+    fn sobra(clip: &Clip, tam: (f64, f64), frame: (f64, f64), at: f64) -> [f64; 4] {
+        let ajuste = (frame.0 / tam.0).min(frame.1 / tam.1) * clip.value_at(KeyProperty::Scale, at);
+        let (dw, dh) = (tam.0 * ajuste, tam.1 * ajuste);
+        let x = clip.value_at(KeyProperty::OffsetX, at) * frame.0;
+        let y = clip.value_at(KeyProperty::OffsetY, at) * frame.1;
+        let (lado, alto) = ((dw - frame.0) / 2.0, (dh - frame.1) / 2.0);
+        [lado - x, lado + x, alto - y, alto + y]
+    }
+
+    #[test]
+    fn a_stills_zoom_never_shows_an_edge() {
+        let vertical = (1080.0, 1920.0);
+        for tam in [(4000.0, 3000.0), (3000.0, 4000.0), (1080.0, 1920.0), (500.0, 500.0)] {
+            for centro in [None, Some((0.02, 0.02)), Some((0.98, 0.97)), Some((0.5, 0.3))] {
+                for (dentro, dur) in [(true, 1.0), (false, 2.5), (true, 30.0)] {
+                    let mut clip = Clip::blank("c1", "T1", ClipKind::Image, "x", 0.0, dur);
+                    encuadrar(&mut clip, tam, centro, vertical, Encuadre::Llenar, true);
+                    let quieta = clip.scale;
+                    zoom_lento(&mut clip, tam, centro, vertical, dentro);
+                    for paso in 0..=20 {
+                        let sobra = sobra(&clip, tam, vertical, f64::from(paso) / 20.0);
+                        assert!(sobra.iter().all(|s| *s > -0.51), "{tam:?} {centro:?}: {sobra:?}");
+                    }
+                    let (ini, fin) = (
+                        clip.value_at(KeyProperty::Scale, 0.0),
+                        clip.value_at(KeyProperty::Scale, 1.0),
+                    );
+                    assert_eq!(ini < fin, dentro);
+                    assert!((ini.min(fin) - quieta).abs() < 1e-9);
+                    assert!(ini.max(fin) <= quieta * (1.0 + ZOOM_MAXIMO) + 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_still_of_unknown_size_does_not_move() {
+        let mut clip = Clip::blank("c1", "T1", ClipKind::Image, "x", 0.0, 2.0);
+        zoom_lento(&mut clip, (0.0, 0.0), None, (1080.0, 1920.0), true);
+        assert!(clip.keys.is_empty());
+    }
+
+    /// Twelve seconds of someone talking, two stills over them and a track
+    /// of five seconds.
+    fn montaje(palabra_a_palabra: bool) -> Timeline {
+        use serde_json::json;
+        let palabras: Vec<serde_json::Value> = (0..24)
+            .map(|i| {
+                let ini = 0.5 * f64::from(i);
+                json!({"i": i, "ini": ini, "fin": ini + 0.5, "txt": format!("w{i}")})
+            })
+            .collect();
+        let mut trabajo = Trabajo {
+            plan: serde_json::from_value(json!({
+                "tomas": [{"clip": "a", "desde": 0, "hasta": 23}],
+                "subtitulos": [
+                    {"texto": "w0 w1 w2 w3", "desde": 0, "hasta": 3, "estilo": "enfasis"},
+                    {"texto": "w4 w5", "desde": 4, "hasta": 5},
+                    {"texto": "TÍTULO", "desde": 8, "hasta": 10, "estilo": "clave"}
+                ],
+                "recursos": [
+                    {"clip": "foto2", "toma": 0, "palabra": 10, "dur": 2.0},
+                    {"clip": "foto1", "toma": 0, "palabra": 2, "dur": 2.0}
+                ],
+                "musica": {"clip": "tema", "volumen": 0.2}
+            }))
+            .unwrap(),
+            analisis: serde_json::from_value(json!({
+                "clips": [{"id": "a", "duracion": 12.0, "transcripcion": {"palabras": palabras}}],
+                "audios": [{"id": "tema", "duracion": 5.0}]
+            }))
+            .unwrap(),
+            inventario: serde_json::from_value(json!({
+                "videos": [{"id": "a", "ruta": "a.mp4", "duracion": 12.0, "ancho": 1080,
+                    "alto": 1920, "fps": 30.0, "audio": true}],
+                "imagenes": [
+                    {"id": "foto1", "ruta": "1.jpg", "ancho": 4000, "alto": 3000},
+                    {"id": "foto2", "ruta": "2.jpg", "ancho": 3000, "alto": 4000}
+                ],
+                "audios": [{"id": "tema", "ruta": "tema.mp3", "duracion": 5.0}]
+            }))
+            .unwrap(),
+            ritmo: Default::default(),
+        };
+        for sub in &mut trabajo.plan.subtitulos {
+            sub.palabra_a_palabra = palabra_a_palabra;
+        }
+        let linea = crate::construir_linea(&trabajo).unwrap();
+        let opciones = Opciones {
+            formatos: Vec::new(),
+            fps: 30,
+            kit: Kit::neutro(Path::new("no-hay-fuentes")),
+            carpeta: std::env::temp_dir(),
+            sondear: |_| None,
+            gigante: true,
+            encuadre: Default::default(),
+        };
+        let project = construir_proyecto(&trabajo, &linea, &opciones).unwrap();
+        (*project.timelines[0]).clone()
+    }
+
+    fn textos(timeline: &Timeline) -> Vec<&str> {
+        let mut clips: Vec<&Clip> = timeline
+            .clips
+            .iter()
+            .map(|c| &**c)
+            .filter(|c| c.kind == ClipKind::Text)
+            .collect();
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        clips.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[test]
+    fn captions_are_whole_lines_unless_asked_word_by_word() {
+        // The first is the emphasis' flash.
+        assert_eq!(textos(&montaje(false)), ["w3", "w0 w1 w2 w3", "w4 w5", "TÍTULO"]);
+        let sueltas = montaje(true);
+        assert_eq!(textos(&sueltas), ["w0", "w1", "w2", "w3", "w4", "w5", "TÍTULO"]);
+        // One lane: none over another.
+        let mut pistas: Vec<&str> = sueltas
+            .clips
+            .iter()
+            .filter(|c| c.kind == ClipKind::Text)
+            .map(|c| c.track_id.as_str())
+            .collect();
+        pistas.dedup();
+        assert_eq!(pistas.len(), 1);
+    }
+
+    #[test]
+    fn stills_zoom_in_and_out_in_turn_and_the_footage_does_not() {
+        let timeline = montaje(false);
+        let escala = |nombre: &str| {
+            let clip = timeline.clips.iter().find(|c| c.name == nombre).unwrap();
+            (clip.value_at(KeyProperty::Scale, 0.0), clip.value_at(KeyProperty::Scale, 1.0))
+        };
+        // The first to play goes in, whatever its place in the plan.
+        assert!(escala("foto1").0 < escala("foto1").1);
+        assert!(escala("foto2").0 > escala("foto2").1);
+        let video = timeline.clips.iter().find(|c| c.kind == ClipKind::Video).unwrap();
+        assert!(video.keys.is_empty());
+    }
+
+    #[test]
+    fn short_music_covers_the_montage_under_the_voice() {
+        let timeline = montaje(false);
+        let mut musica: Vec<&Clip> = timeline
+            .clips
+            .iter()
+            .map(|c| &**c)
+            .filter(|c| c.kind == ClipKind::Audio)
+            .collect();
+        musica.sort_by(|a, b| a.start.total_cmp(&b.start));
+        assert!(musica.len() > 1);
+        let fin = timeline
+            .clips
+            .iter()
+            .filter(|c| c.kind == ClipKind::Video)
+            .map(|c| c.start + c.duration)
+            .fold(0.0, f64::max);
+        let ultima = musica[musica.len() - 1];
+        assert!((ultima.start + ultima.duration - fin).abs() < 1e-6);
+        assert_eq!((musica[0].fade_in, ultima.fade_out), (0.6, 1.2));
+        for par in musica.windows(2) {
+            // Together for a moment, so on two lanes.
+            assert!(par[1].start < par[0].start + par[0].duration);
+            assert_ne!(par[0].track_id, par[1].track_id);
+            assert_eq!((par[0].fade_out, par[1].fade_in), (FUNDIDO_UNION, FUNDIDO_UNION));
+        }
+        // Someone talks all along: every turn stays down.
+        for clip in &musica {
+            assert!((clip.value_at(KeyProperty::Volume, 0.5) - 0.2 * DUCKING).abs() < 1e-9);
+        }
     }
 }

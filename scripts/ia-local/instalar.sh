@@ -11,10 +11,14 @@
 #        [--carpeta ~/KomuntaIA] [--ltx --hf-token hf_xxx] [--amd]
 #        [--sin-ollama] [--sin-modelos] [--agente-en-api] [--voces-euskera]
 #        [--solo-voz] [--simular]
+#        [--solo-modelos --comfy ~/ComfyUI --paquetes utilidades,z_image]
 #
 # --voces-euskera añade la voz en euskera «Maider» al lector de Komunta;
 # --solo-voz instala solo eso. Komunta lo lanza desde Ajustes › Montaje e IA
 # › IA local y lee sus pasos (las líneas «==> ...»).
+#
+# --solo-modelos baja esos paquetes a un ComfyUI que ya había, sin tocar los
+# archivos que estén.
 #
 # --simular dice lo que haría (perfil, modelos, tamaño) y escribe solo
 # ia-local.json, en la carpeta de KOMUNTA_DATOS si está definida.
@@ -31,6 +35,9 @@ amd=0
 simular=0
 voces_euskera=0
 solo_voz=0
+solo_modelos=0
+comfy_propio=""
+paquetes_pedidos=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,7 +52,10 @@ while [ $# -gt 0 ]; do
     --simular) simular=1; shift ;;
     --voces-euskera) voces_euskera=1; shift ;;
     --solo-voz) solo_voz=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --solo-modelos) solo_modelos=1; shift ;;
+    --comfy) comfy_propio="$2"; shift 2 ;;
+    --paquetes) paquetes_pedidos="$2"; shift 2 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "opción desconocida: $1" >&2; exit 2 ;;
   esac
 done
@@ -56,7 +66,9 @@ paso() { printf '\n\033[36m==> %s\033[0m\n' "$*"; }
 hecho() { printf '    \033[32m%s\033[0m\n' "$*"; }
 aviso() { printf '    \033[33m%s\033[0m\n' "$*"; }
 # Lee perfiles.json con Python (lo hay en cualquier Linux con escritorio).
-json() { python3 -c "import json,sys; d=json.load(open('$perfiles')); $1" "${@:2}"; }
+# Lo pedido va en su propia línea: un «for» no puede ir detrás de «;».
+json() { python3 -c "import json,sys; d=json.load(open('$perfiles', encoding='utf-8'))
+$1" "${@:2}"; }
 
 # ── Solo la voz en euskera ────────────────────────────────────────────────
 if [ "$solo_voz" = 1 ]; then
@@ -70,6 +82,35 @@ if [ "$solo_voz" = 1 ]; then
   uv run --no-project --python 3.13 --with onnx python "$aqui/voz_euskera.py" \
     --datos "${KOMUNTA_DATOS:-${XDG_DATA_HOME:-$HOME/.local/share}/app.komunta.editor}"
   hecho "listo"
+  exit 0
+fi
+
+# ── Solo los modelos que faltan, en un ComfyUI que ya había ───────────────
+# Nunca escribe encima de un archivo que esté: es de la persona.
+if [ "$solo_modelos" = 1 ]; then
+  [ -f "$comfy_propio/main.py" ] || { echo "en $comfy_propio no hay ningún ComfyUI" >&2; exit 2; }
+  for id in ${paquetes_pedidos//,/ }; do
+    paso "Modelos: $(json 'p=d["paquetes"][sys.argv[1]]; print(p["nombre"], "[" + p["licencia"] + "]")' "$id")"
+    while IFS=$'\t' read -r sub archivo url bytes; do
+      destino="$comfy_propio/models/$sub"
+      if [ -f "$destino/$archivo" ]; then hecho "ya está: $archivo"; continue; fi
+      mkdir -p "$destino"
+      parte="$destino/$archivo.part"
+      if [ ! -f "$parte" ] || [ "$(wc -c <"$parte" | tr -d ' ')" != "$bytes" ]; then
+        echo "    bajando $archivo..."
+        curl -sS -L --fail --retry 5 --retry-delay 5 -C - -o "$parte" "$url"
+      fi
+      bajado=$(wc -c <"$parte" | tr -d ' ')
+      if [ "$bytes" != None ] && [ "$bajado" != "$bytes" ]; then
+        rm -f "$parte"
+        echo "$archivo llegó con $bajado bytes y debía tener $bytes; vuelve a intentarlo" >&2
+        exit 1
+      fi
+      mv "$parte" "$destino/$archivo"
+      hecho "listo: $archivo"
+    done < <(json 'for m in d["paquetes"][sys.argv[1]]["modelos"]: print(m["carpeta"], m["archivo"], m["url"], m["bytes"], sep="\t")' "$id")
+  done
+  paso "Hecho"
   exit 0
 fi
 

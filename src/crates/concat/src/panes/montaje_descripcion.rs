@@ -11,11 +11,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use analisis::cache::Cache;
+use analisis::descripcion::Mirador;
 use analisis::descripcion::cuota::Cuota;
 use analisis::descripcion::describir::{self, Encargo, Proveedor};
 use montaje::descripcion::{Descriptor, descriptores, mirador};
 use montaje::plan::Entorno;
 use montaje::plan::clis::MiradorCli;
+use montaje::plan::ollama::{self, Ollama};
 use montaje::ia::Ia;
 use montaje::llavero::LlaveroSistema;
 use montaje::Datos;
@@ -34,17 +36,20 @@ pub(crate) fn describir(
     parada: Arc<AtomicBool>,
     mut avisar: impl FnMut(Avance),
 ) {
-    let ajustes = datos.ajustes(ia);
-    let cli = mirador(ia, &ajustes).and_then(|modo| {
+    let ajustes = super::montaje_ia_local::con_ollama(datos.ajustes(ia));
+    let cli: Option<Arc<dyn Mirador>> = mirador(ia, &ajustes).and_then(|modo| {
         let entorno = Entorno {
             config: ajustes.clone(),
             parada,
             ..Entorno::default()
         };
-        MiradorCli::new(modo, trabajo, &entorno)
+        if modo == ollama::NOMBRE {
+            return Some(Arc::new(Ollama::new(&entorno)) as Arc<dyn Mirador>);
+        }
+        MiradorCli::new(modo, trabajo, &entorno).map(|cli| Arc::new(cli) as Arc<dyn Mirador>)
     });
     let proveedores: Vec<Proveedor> = match cli {
-        Some(cli) => vec![Proveedor::Cli(Arc::new(cli))],
+        Some(cli) => vec![Proveedor::Cli(cli)],
         None => descriptores(ia, &ajustes, &LlaveroSistema, env_viejo)
             .into_iter()
             .map(proveedor)

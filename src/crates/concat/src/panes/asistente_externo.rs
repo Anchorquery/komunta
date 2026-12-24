@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use asistente::externo::{Agente, Ajuste, Servidor, Sesion};
-use asistente::{Conversacion, Fin, Persona};
+use asistente::{Conversacion, Fin, Mensaje, Persona, guardado};
 
 /// The model Gemini CLI runs on in Komunta: the newest Flash, quick with
 /// tools.
@@ -26,6 +26,10 @@ const MODELO_GEMINI: &str = "gemini-3.8-flash";
 /// the chat, in English, on every first turn (November 2026); Komunta's
 /// tools are all it needs.
 const AJUSTES_CODEX: &str = r#"{"skills":{"include_instructions":false,"bundled":{"enabled":false}}}"#;
+
+/// How much of what was said before an agent just started is told, in
+/// characters: the conversation is the project's, and its session is new.
+const LETRAS_DE_ANTES: usize = 8_000;
 
 /// The agents the pane can hold besides Komunta's own, by the id the
 /// preferences keep and the name the person sees.
@@ -153,7 +157,8 @@ impl Abierto {
 
 /// One turn with `agente` (its id `id`) on the project in `ruta`, on the
 /// turn's thread: the agent kept from the last turn if it is the same,
-/// started otherwise. What runs is given back for the next turn.
+/// started otherwise, and then told where it is and what was said before
+/// it. What runs is given back for the next turn.
 pub fn turno(
     abierto: Option<Abierto>,
     id: &str,
@@ -163,20 +168,24 @@ pub fn turno(
     conversacion: &mut Conversacion,
     texto: &str,
 ) -> (Option<Abierto>, Result<Fin, String>) {
-    let abierto = match abierto.filter(|abierto| abierto.id == id && abierto.ruta == ruta) {
-        Some(abierto) => abierto,
+    let (mut abierto, dicho) = match abierto.filter(|abierto| abierto.id == id && abierto.ruta == ruta) {
+        Some(abierto) => (abierto, texto.to_owned()),
         None => match abrir(id, agente, ruta) {
-            Ok(abierto) => abierto,
+            Ok(abierto) => {
+                let antes = guardado::lo_hablado(conversacion, LETRAS_DE_ANTES);
+                let dicho = contexto(&abierto.ruta, &antes, texto);
+                (abierto, dicho)
+            }
             Err(motivo) => return (None, Err(motivo)),
         },
     };
-    let texto = if conversacion.mensajes.is_empty() {
-        contexto(&abierto.ruta, texto)
-    } else {
-        texto.to_owned()
-    };
-    let mut abierto = abierto;
-    let fin = abierto.sesion.turno(persona, conversacion, &texto);
+    let lugar = conversacion.mensajes.len();
+    let fin = abierto.sesion.turno(persona, conversacion, &dicho);
+    // The conversation keeps what the person said, not what Komunta put
+    // before it.
+    if let Some(mensaje) = conversacion.mensajes.get_mut(lugar) {
+        *mensaje = Mensaje::del_usuario(texto);
+    }
     (Some(abierto), fin)
 }
 
@@ -190,17 +199,27 @@ fn abrir(id: &str, agente: &Agente, ruta: PathBuf) -> Result<Abierto, String> {
     })
 }
 
-/// The first words to the agent: where the project is and how it is
-/// reached, before the person's.
-fn contexto(ruta: &Path, texto: &str) -> String {
+/// The first words to the agent: where the project is, how it is reached
+/// and what was said about it before (`antes`, empty when nothing was),
+/// and then the person's.
+fn contexto(ruta: &Path, antes: &str, texto: &str) -> String {
+    let antes = if antes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Esto es lo último que se habló antes sobre este proyecto; está dicho y hecho, no lo repitas:\n\
+{antes}\n\nY ahora la persona dice:\n\n"
+        )
+    };
     format!(
         "La persona tiene abierto en Komunta, un editor de vídeo, el proyecto de la carpeta «{}». \
 Edítalo con las herramientas del servidor MCP «komunta», pasando esa carpeta como `path`: \
 cada cambio se ve al momento en la ventana y se deshace con Ctrl+Z. \
 Mira cómo queda con preview_frame. Para montar un vídeo con IA a partir de una carpeta de material \
 (también de Google Drive para escritorio, G:\\…) usa montaje_lanzar con esa carpeta como «material». \
-No guardes, cierres ni exportes el proyecto: eso es de la persona. \
-Contesta en su idioma.\n\n{texto}",
+No guardes ni cierres el proyecto: eso es de la persona. Expórtalo solo si te lo pide, con exportar_video, \
+y dile la ruta de cada archivo que devuelva. \
+Contesta en su idioma.\n\n{antes}{texto}",
         ruta.display()
     )
 }
@@ -260,8 +279,12 @@ mod tests {
 
     #[test]
     fn the_first_words_say_where_the_project_is() {
-        let dicho = contexto(Path::new("/p/boda"), "quita los silencios");
+        let dicho = contexto(Path::new("/p/boda"), "", "quita los silencios");
         assert!(dicho.contains("/p/boda"));
+        assert!(dicho.ends_with("idioma.\n\nquita los silencios"));
+
+        let dicho = contexto(Path::new("/p/boda"), "Persona: hola", "quita los silencios");
+        assert!(dicho.contains("Persona: hola"));
         assert!(dicho.ends_with("quita los silencios"));
     }
 }

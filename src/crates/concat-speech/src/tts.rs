@@ -64,8 +64,9 @@ pub enum Family {
     /// and the engine is ONNX Runtime rather than sherpa.
     Chatterbox,
     /// A single-speaker VITS/Piper voice read with espeak-ng phonemes:
-    /// Komunta's Basque voices. Not downloaded here; the local AI
-    /// installer (`scripts/ia-local`) converts and puts it in place.
+    /// Komunta's Spanish and Basque voices. The Basque one is not
+    /// downloaded here; the local AI installer (`scripts/ia-local`)
+    /// converts and puts it in place.
     Vits,
 }
 
@@ -113,6 +114,13 @@ const KNOWN_MODELS: &[KnownModel] = &[
         // Never fetched by `download_model`: the installer checks the
         // network's own digest before converting it.
         sha256: "",
+    },
+    KnownModel {
+        id: DAVEFX_ID,
+        label: "Davefx (español)",
+        blurb: "Spanish male voice from Spain (Piper, trained on CC0 recordings). Small and quick.",
+        approx_bytes: 67_184_952,
+        sha256: "a3f6beb54a9cb893279f72978a22f807a4d9fc9c7848157b524d5cc7b7f58b22",
     },
     #[cfg(feature = "chatterbox")]
     KnownModel {
@@ -228,8 +236,20 @@ pub const CHATTERBOX_VOICES: &[(i32, &str, Option<&str>)] = &[
 /// The Basque voice bundle the local AI installer writes.
 pub const MAIDER_ID: &str = "vits-eu-maider";
 
+/// The Spanish voice, a Piper bundle fetched as any other model.
+pub const DAVEFX_ID: &str = "vits-piper-es_ES-davefx-medium";
+
 /// The VITS voices, one per bundle, out of the other families' ranges.
-pub const VITS_VOICES: &[(i32, &str)] = &[(3000, "eusk_maider")];
+pub const VITS_VOICES: &[(i32, &str)] = &[(3000, "eusk_maider"), (3001, "em_davefx")];
+
+/// The one voice a VITS bundle reads with; None for the other families.
+pub fn vits_voice(model: &str) -> Option<i32> {
+    match model {
+        MAIDER_ID => Some(3000),
+        DAVEFX_ID => Some(3001),
+        _ => None,
+    }
+}
 
 /// A recording of the caller's choosing, read by Chatterbox.
 pub const CHATTERBOX_CLONE: i32 = 2099;
@@ -648,7 +668,7 @@ impl Speech {
         if family_of(id) == Family::Chatterbox {
             return crate::chatterbox::download(&destination, cancel, &mut progress);
         }
-        if family_of(id) == Family::Vits {
+        if id == MAIDER_ID {
             return if onnx_file(&destination).is_some() {
                 Ok(())
             } else {
@@ -799,6 +819,12 @@ impl Speech {
                 .unwrap_or_default()
         );
         match voice_family(request.voice) {
+            Some(Family::Vits) if vits_voice(&request.model_id) != Some(request.voice) => {
+                return Err(format!(
+                    "voice {} does not belong to {}",
+                    request.voice, request.model_id
+                ));
+            }
             Some(owner) if owner == family => {}
             Some(_) => {
                 return Err(format!(
@@ -1444,6 +1470,14 @@ mod tests {
         assert_eq!(voice_family(CHATTERBOX_CLONE), Some(Family::Chatterbox));
         assert_eq!(family_of("chatterbox-turbo-q8"), Family::Chatterbox);
         assert_eq!(family_of(MAIDER_ID), Family::Vits);
+        // Each single-speaker bundle has a voice of its own, on the list.
+        for id in [MAIDER_ID, DAVEFX_ID] {
+            let voice = vits_voice(id).unwrap();
+            assert_eq!(voice_family(voice), Some(Family::Vits));
+            assert_eq!(family_of(id), Family::Vits);
+            assert!(known(id).is_some());
+        }
+        assert_ne!(vits_voice(MAIDER_ID), vits_voice(DAVEFX_ID));
         assert_eq!(voice_family(3000), Some(Family::Vits));
         assert!(is_clone(POCKET_CLONE) && is_clone(CHATTERBOX_CLONE) && !is_clone(3));
         assert_eq!(voice_family(53), None);

@@ -16,6 +16,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::i18n::{t, t_or, tf};
 use crate::panes::Msg;
+use crate::panes::asistente::AsistenteMsg;
 use crate::panes::montaje::MontajeMsg;
 use crate::panes::settings::{SettingsMsg, model_key};
 use crate::studio::Studio;
@@ -93,6 +94,10 @@ impl AjustesIa {
 
     /// A choice made, by field and index into the options published.
     pub fn elegido(&mut self, campo: &str, indice: i32, studio: &mut Studio) {
+        if campo == "chat-asks" {
+            studio.handle(Msg::Asistente(AsistenteMsg::AsksChosen(indice == 1)));
+            return;
+        }
         let indice = indice.max(0) as usize;
         // The planner's and the fallbacks' lists open with "the engine's" or "none".
         let de_lista = |lista: &[&str]| {
@@ -273,6 +278,8 @@ impl AjustesIa {
     pub fn publicar(&self, studio: &Studio, datos: &mut MontajeSettingsData) {
         let prefs = &studio.prefs.montaje;
         let ia = &prefs.ia;
+        datos.chat_now =
+            crate::panes::asistente_ia::ahora(studio, |proveedor| self.origen(proveedor, studio).is_some()).into();
         let cerebro = ia.cerebro.as_deref().unwrap_or("");
         datos.brain = ia::CEREBROS
             .iter()
@@ -548,6 +555,9 @@ fn respaldos() -> Vec<&'static str> {
 
 /// The fallbacks in force: chosen, or the engine's.
 fn respaldo_actual(ia: &Ia) -> Vec<String> {
+    if ia.solo_local() {
+        return Vec::new();
+    }
     ia.respaldo
         .clone()
         .unwrap_or_else(|| RESPALDO_DEL_MOTOR.iter().map(|r| (*r).to_owned()).collect())

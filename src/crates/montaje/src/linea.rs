@@ -7,12 +7,14 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::Error;
-use crate::entrada::{ClipAnalisis, Palabra, Ritmo, Trabajo};
+use crate::entrada::{ClipAnalisis, Palabra, Ritmo, Subtitulo, Trabajo};
 
 /// Air before each piece of speech.
 pub const ACOLCHADO_INI: f64 = 0.08;
 /// Air after each piece of speech.
 pub const ACOLCHADO_FIN: f64 = 0.18;
+/// The least air left on each side of a cut inside a take.
+const AIRE_MIN: f64 = 0.03;
 /// Pauses inside a take longer than this are squeezed...
 pub const SILENCIO_MAX: f64 = 0.6;
 /// ...down to this.
@@ -23,11 +25,14 @@ pub const DUR_MIN_PLANO: f64 = 0.8;
 pub const LECTURA_MIN: f64 = 0.9;
 /// How long an emphasised caption's words wait for its flash.
 pub const RETRASO_ENFASIS: f64 = 0.45;
+/// The shortest time a word that comes up on its own is on screen; one said
+/// faster shares it with the next.
+pub const PALABRA_MIN: f64 = 0.22;
 /// The most a caption gives up to a neighbour too short to read.
 const PRESTAMO_MAX: f64 = 0.4;
 
 /// A piece of a source placed on the voice line.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Trozo {
     /// Inventory id.
     pub clip: String,
@@ -53,6 +58,15 @@ pub struct Trozo {
     pub efecto: Option<String>,
 }
 
+/// A word of a caption, and when it is said.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PalabraSub {
+    /// The word as the caption writes it.
+    pub texto: String,
+    /// When it starts being said, on the timeline.
+    pub ini: f64,
+}
+
 /// A caption with its times worked out.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Sub {
@@ -74,13 +88,54 @@ pub struct Sub {
     pub apilar_arriba: bool,
     /// The word an emphasised caption shows huge, when the plan chose one.
     pub destello: Option<String>,
+    /// Its words with their times, when they come up one by one; empty for
+    /// a caption shown whole.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub palabras: Vec<PalabraSub>,
 }
 
 impl Sub {
+    /// What a caption shown word by word puts on screen, as (start, end,
+    /// words): one word each time, or a few when they are said too fast to
+    /// read ([`PALABRA_MIN`]). Each ends where the next starts, the first
+    /// starts with the caption and the last ends with it: no overlaps and
+    /// no gaps. Empty for a caption shown whole.
+    pub fn apariciones(&self) -> Vec<(f64, f64, String)> {
+        let mut grupos: Vec<(f64, f64, String)> = Vec::new();
+        for palabra in &self.palabras {
+            // Its caption may have given or taken time since.
+            let t = palabra.ini.max(self.ini).min(self.fin);
+            let ini = match grupos.last_mut() {
+                Some((desde, _, texto)) if t - *desde < PALABRA_MIN => {
+                    texto.push(' ');
+                    texto.push_str(&palabra.texto);
+                    continue;
+                }
+                Some((_, fin, _)) => {
+                    *fin = t;
+                    t
+                }
+                None => self.ini,
+            };
+            grupos.push((ini, self.fin, palabra.texto.clone()));
+        }
+        if grupos.len() > 1
+            && grupos.last().is_some_and(|(ini, fin, _)| fin - ini < PALABRA_MIN)
+            && let Some((_, fin, texto)) = grupos.pop()
+            && let Some(anterior) = grupos.last_mut()
+        {
+            anterior.1 = fin;
+            anterior.2.push(' ');
+            anterior.2.push_str(&texto);
+        }
+        grupos
+    }
+
     /// How long after its start the words show: an emphasised caption
-    /// waits for its flash, less when it is short.
+    /// waits for its flash, less when it is short. One shown word by word
+    /// has no flash to wait for.
     pub fn retraso(&self) -> f64 {
-        if self.estilo == "enfasis" {
+        if self.estilo == "enfasis" && self.palabras.is_empty() {
             RETRASO_ENFASIS.min((self.fin - self.ini - LECTURA_MIN).max(0.0))
         } else {
             0.0
@@ -138,7 +193,7 @@ pub struct MusicaLinea {
 }
 
 /// Everything placed, in timeline seconds.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Linea {
     /// The voice line.
     pub trozos: Vec<Trozo>,
@@ -224,9 +279,24 @@ fn fin_hablado(p: &Palabra, siguiente: Option<f64>, voz: &[[f64; 2]]) -> f64 {
     }
 }
 
+/// Whether the speech goes on from word `a` to the next, `b`, with no
+/// sentence end nor pause between them: a cut there is heard as a cut.
+pub(crate) fn a_media_frase(a: &Palabra, b: &Palabra, voz: &[[f64; 2]]) -> bool {
+    let acaba = a
+        .txt
+        .trim_end_matches(|c: char| c.is_whitespace() || "\"»”)".contains(c))
+        .ends_with(['.', '?', '!', '…']);
+    !acaba && b.ini - fin_hablado(a, Some(b.ini), &juntar(voz)) < PAUSA_DE_FRASE
+}
+
+/// A pause this long, in seconds, ends a phrase even with no full stop:
+/// not every transcription writes them.
+const PAUSA_DE_FRASE: f64 = 0.35;
+
 /// The source intervals kept from a take, padded and with long pauses
 /// squeezed; the end of speech before a pause is the one the voice
-/// detector heard (see [`fin_hablado`]).
+/// detector heard (see [`fin_hablado`]). The air left at a cut never
+/// reaches into the words that were cut out.
 pub fn trozos_de_toma(
     palabras: &[Palabra],
     desde: usize,
@@ -256,13 +326,24 @@ pub fn trozos_de_toma(
         let hueco = p.ini - fin_ant;
         let salto = p.i != ant.i + 1;
         if salto || hueco > pausa_max {
-            let corte = if hueco > pausa_max {
+            let aire = if hueco > pausa_max {
                 pausa_queda / 2.0
             } else {
-                0.03
+                AIRE_MIN
             };
-            trozos.push((ini, fin_ant + corte));
-            ini = p.ini - corte;
+            let (mut tras, mut ante) = (aire, aire);
+            if salto {
+                let quitada = |i: usize| palabras.iter().find(|q| q.i == i);
+                if let Some(q) = quitada(ant.i + 1) {
+                    tras = aire.min((q.ini - fin_ant).max(AIRE_MIN));
+                }
+                if let Some(q) = p.i.checked_sub(1).and_then(quitada) {
+                    let fin = fin_hablado(q, Some(p.ini), &voz);
+                    ante = aire.min((p.ini - fin).max(AIRE_MIN));
+                }
+            }
+            trozos.push((ini, fin_ant + tras));
+            ini = p.ini - ante;
         }
     }
     trozos.push((ini, fin_de(utiles.len() - 1) + cola));
@@ -280,6 +361,121 @@ fn grupo(valor: Option<&serde_json::Value>) -> Option<String> {
         Value::Number(n) if n.as_f64() == Some(0.0) => None,
         otro => Some(otro.to_string()),
     }
+}
+
+/// A word without its case and punctuation, to tell whether two are the
+/// same.
+fn pelada(palabra: &str) -> String {
+    palabra
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// A caption's words, a lone sign ("¿", "-") kept with the word before it,
+/// or with the first one.
+fn fichas(texto: &str) -> Vec<String> {
+    let mut fichas: Vec<String> = Vec::new();
+    let mut suelto = String::new();
+    for trozo in texto.split_whitespace() {
+        if !pelada(trozo).is_empty() {
+            fichas.push(format!("{suelto}{trozo}"));
+            suelto.clear();
+        } else if let Some(ultima) = fichas.last_mut() {
+            ultima.push(' ');
+            ultima.push_str(trozo);
+        } else {
+            suelto.push_str(trozo);
+            suelto.push(' ');
+        }
+    }
+    fichas
+}
+
+/// For each caption word, the spoken one it is: the longest run of words
+/// the two share, in order.
+fn emparejar(fichas: &[String], dichas: &[(String, f64, f64)]) -> Vec<Option<usize>> {
+    let escritas: Vec<String> = fichas.iter().map(|f| pelada(f)).collect();
+    let oidas: Vec<String> = dichas.iter().map(|(txt, _, _)| pelada(txt)).collect();
+    let iguales = |i: usize, j: usize| !escritas[i].is_empty() && escritas[i] == oidas[j];
+    let (n, m) = (escritas.len(), oidas.len());
+    let mut comunes = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            comunes[i][j] = if iguales(i, j) {
+                comunes[i + 1][j + 1] + 1
+            } else {
+                comunes[i + 1][j].max(comunes[i][j + 1])
+            };
+        }
+    }
+    let mut parejas = vec![None; n];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if iguales(i, j) {
+            parejas[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if comunes[i + 1][j] >= comunes[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    parejas
+}
+
+/// When each word of a caption is said, from the `dichas` it covers (word,
+/// start and end on the timeline). A word written otherwise than it was
+/// heard falls between its neighbours, by its length. Empty when fewer than
+/// half of the words are the ones said: the caption is a translation or a
+/// rewriting, and is shown whole.
+fn repartir(texto: &str, dichas: &[(String, f64, f64)]) -> Vec<PalabraSub> {
+    let fichas = fichas(texto);
+    let parejas = emparejar(&fichas, dichas);
+    let halladas = parejas.iter().flatten().count();
+    let (Some(primera), Some(ultima)) = (dichas.first(), dichas.last()) else {
+        return Vec::new();
+    };
+    if halladas == 0 || halladas * 2 < fichas.len() {
+        return Vec::new();
+    }
+    let letras = |n: usize| fichas[n].chars().count() as f64;
+    let mut tiempos: Vec<f64> = Vec::with_capacity(fichas.len());
+    while tiempos.len() < fichas.len() {
+        let n = tiempos.len();
+        let antes = tiempos.last().copied();
+        if let Some(j) = parejas[n] {
+            tiempos.push(antes.map_or(dichas[j].1, |t| dichas[j].1.max(t)));
+            continue;
+        }
+        // A run of words not heard as written, up to the next that was: it
+        // shares the time since the one before with it.
+        let hasta = (n..fichas.len())
+            .find(|k| parejas[*k].is_some())
+            .unwrap_or(fichas.len());
+        let (t0, mut hechas) = match antes {
+            Some(t) => (t, letras(n - 1)),
+            None => (primera.1, 0.0),
+        };
+        let t1 = parejas
+            .get(hasta)
+            .copied()
+            .flatten()
+            .map_or(ultima.2, |j| dichas[j].1)
+            .max(t0);
+        let total = hechas + (n..hasta).map(letras).sum::<f64>();
+        for k in n..hasta {
+            tiempos.push(t0 + (t1 - t0) * hechas / total);
+            hechas += letras(k);
+        }
+    }
+    fichas
+        .into_iter()
+        .zip(tiempos)
+        .map(|(texto, ini)| PalabraSub { texto, ini })
+        .collect()
 }
 
 /// Stretches or shortens a shot so its cut lands on the nearest beat, when
@@ -451,6 +647,23 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
         Ok(mejor.map_or(0.0, |(_, t)| t))
     };
 
+    // The kept words a caption covers, with their times.
+    let dichas = |s: &Subtitulo| -> Result<Vec<(String, f64, f64)>, Error> {
+        let (Some(desde), Some(hasta)) = (s.desde, s.hasta) else {
+            return Ok(Vec::new());
+        };
+        let toma = plan.tomas.get(s.toma).ok_or(Error::Toma(s.toma))?;
+        let mut dichas = Vec::new();
+        for (n, p) in palabras_de(&toma.clip)?.iter().enumerate() {
+            let quitada = toma.quitar.iter().any(|[a, b]| (*a..=*b).contains(&p.i));
+            if (desde..=hasta).contains(&n) && !quitada {
+                let (ini, fin) = (tiempo(s.toma, n, true)?, tiempo(s.toma, n, false)?);
+                dichas.push((p.txt.clone(), ini, fin));
+            }
+        }
+        Ok(dichas)
+    };
+
     let mut subs = Vec::new();
     for (indice, s) in plan.subtitulos.iter().enumerate() {
         let (ini, fin) = match (s.desde, s.hasta) {
@@ -467,6 +680,14 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
                 (ini, fin)
             }
         };
+        let apilar = grupo(s.apilar.as_ref());
+        // Titles and piles are read whole.
+        let entero = s.estilo.as_deref() == Some("clave") || apilar.is_some();
+        let palabras = if s.palabra_a_palabra && !entero {
+            repartir(&s.texto, &dichas(s)?)
+        } else {
+            Vec::new()
+        };
         subs.push(Sub {
             indice,
             texto: s.texto.clone(),
@@ -474,11 +695,14 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
             posicion: s.posicion.clone().unwrap_or_else(|| "auto".to_owned()),
             ini,
             fin: fin.max(ini + 0.8),
-            apilar: grupo(s.apilar.as_ref()),
+            apilar,
             apilar_arriba: s.apilar_hacia.as_deref() == Some("arriba"),
             destello: s.destello.clone(),
+            palabras,
         });
     }
+    // In the order they are seen: the voice's come after the plan's.
+    subs.sort_by(|a, b| a.ini.total_cmp(&b.ini));
     // No short gaps and no overlaps between captions.
     for n in 1..subs.len() {
         let (a_ini, a_fin, b_ini) = (subs[n - 1].ini, subs[n - 1].fin, subs[n].ini);
@@ -494,7 +718,7 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
     let mut recursos = Vec::new();
     for r in &plan.recursos {
         let (t_ini, mut dur) = if let Some(n) = r.subtitulo {
-            let s = subs.get(n).ok_or(Error::Subtitulo(n))?;
+            let s = subs.iter().find(|s| s.indice == n).ok_or(Error::Subtitulo(n))?;
             (s.ini, (s.fin - s.ini).clamp(1.2, 3.0))
         } else {
             let k = r.toma.ok_or(Error::Anclaje(r.clip.clone()))?;
@@ -621,6 +845,12 @@ fn legibles(subs: &mut Vec<Sub>) {
         let primero = &mut subs[a];
         primero.texto = format!("{} {}", primero.texto.trim(), segundo.texto.trim());
         primero.fin = primero.fin.max(segundo.fin);
+        // Word by word only if both are.
+        if primero.palabras.is_empty() || segundo.palabras.is_empty() {
+            primero.palabras.clear();
+        } else {
+            primero.palabras.extend(segundo.palabras);
+        }
         if primero.estilo != segundo.estilo {
             primero.estilo = "normal".to_owned();
         }
@@ -670,6 +900,16 @@ mod tests {
         assert_eq!(trozos.len(), 2);
         assert!((trozos[0].1 - 1.23).abs() < 1e-9);
         assert!((trozos[1].0 - 1.57).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_removed_sentence_leaves_nothing_of_itself() {
+        // Two seconds taken out, said right against what is kept.
+        let p = palabras(&[(1.0, 1.4), (1.45, 2.4), (2.4, 3.35), (3.4, 3.8)]);
+        let trozos = trozos_de_toma(&p, 0, 3, &[[1, 2]], Corte::default());
+        assert_eq!(trozos.len(), 2);
+        assert!((trozos[0].1 - 1.45).abs() < 1e-9, "{trozos:?}");
+        assert!((trozos[1].0 - 3.35).abs() < 1e-9, "{trozos:?}");
     }
 
     #[test]
@@ -736,7 +976,154 @@ mod tests {
             apilar: None,
             apilar_arriba: false,
             destello: None,
+            palabras: Vec::new(),
         }
+    }
+
+    fn dichas(palabras: &[(&str, f64, f64)]) -> Vec<(String, f64, f64)> {
+        palabras
+            .iter()
+            .map(|(txt, ini, fin)| ((*txt).to_owned(), *ini, *fin))
+            .collect()
+    }
+
+    #[test]
+    fn a_captions_words_take_the_times_they_are_said_at() {
+        let oidas = dichas(&[("Hola", 1.0, 1.3), ("eh,", 1.3, 1.5), ("a", 1.6, 1.7), ("todos", 1.7, 2.2)]);
+        let palabras = repartir("¿Hola a TODOS?", &oidas);
+        let vistas: Vec<(&str, f64)> = palabras.iter().map(|p| (p.texto.as_str(), p.ini)).collect();
+        assert_eq!(vistas, [("¿Hola", 1.0), ("a", 1.6), ("TODOS?", 1.7)]);
+    }
+
+    #[test]
+    fn a_word_heard_otherwise_falls_between_its_neighbours() {
+        let oidas = dichas(&[("en", 0.0, 0.2), ("dos", 0.2, 0.5), ("mil", 0.5, 0.8), ("vamos", 1.0, 1.4)]);
+        let palabras = repartir("En 2000 vamos", &oidas);
+        assert_eq!(palabras.len(), 3);
+        assert_eq!((palabras[0].ini, palabras[2].ini), (0.0, 1.0));
+        assert!(0.0 < palabras[1].ini && palabras[1].ini < 1.0, "{palabras:?}");
+        // At the end, before the voice stops.
+        let palabras = repartir("en dos 1000", &oidas);
+        assert!(0.2 < palabras[2].ini && palabras[2].ini < 1.4, "{palabras:?}");
+    }
+
+    #[test]
+    fn a_translation_is_not_split_into_words() {
+        let oidas = dichas(&[("Buenas", 0.0, 0.4), ("tardes", 0.4, 0.8), ("a", 0.8, 0.9)]);
+        assert!(repartir("Arratsalde on guztioi", &oidas).is_empty());
+        assert!(repartir("Buenas", &[]).is_empty());
+        assert!(repartir("", &oidas).is_empty());
+    }
+
+    #[test]
+    fn a_lone_sign_stays_with_its_word() {
+        assert_eq!(fichas("- Hola , mundo !"), ["- Hola ,", "mundo !"]);
+        assert!(fichas(" ... ").is_empty());
+    }
+
+    fn por_palabras(ini: f64, fin: f64, palabras: &[(&str, f64)]) -> Sub {
+        Sub {
+            palabras: palabras
+                .iter()
+                .map(|(texto, ini)| PalabraSub { texto: (*texto).to_owned(), ini: *ini })
+                .collect(),
+            ..sub(0, ini, fin, "normal")
+        }
+    }
+
+    #[test]
+    fn words_come_up_one_after_another_without_gaps_or_overlaps() {
+        let s = por_palabras(1.0, 3.0, &[("Hoy", 1.0), ("a", 1.4), ("la", 1.5), ("plaza", 1.7), ("ya", 2.9)]);
+        let vistas = s.apariciones();
+        let textos: Vec<&str> = vistas.iter().map(|(_, _, t)| t.as_str()).collect();
+        // "a la" is said too fast to read apart, "ya" too near the end.
+        assert_eq!(textos, ["Hoy", "a la", "plaza ya"]);
+        assert_eq!((vistas[0].0, vistas[2].1), (1.0, 3.0));
+        assert!(vistas.windows(2).all(|v| v[0].1 == v[1].0), "{vistas:?}");
+        assert!(vistas.iter().all(|(a, b, _)| b - a >= PALABRA_MIN));
+        assert!(sub(0, 0.0, 2.0, "normal").apariciones().is_empty());
+    }
+
+    #[test]
+    fn words_stay_inside_a_caption_whose_times_moved() {
+        // It gave its first half second to the one before.
+        let s = por_palabras(1.5, 2.5, &[("uno", 1.0), ("dos", 1.3), ("tres", 2.0)]);
+        let textos: Vec<String> = s.apariciones().into_iter().map(|(_, _, t)| t).collect();
+        assert_eq!(textos, ["uno dos", "tres"]);
+        assert_eq!(s.apariciones()[0].0, 1.5);
+    }
+
+    #[test]
+    fn joined_captions_keep_every_word_or_are_shown_whole() {
+        let corto = || vec![
+            por_palabras(0.0, 0.5, &[("uno", 0.0)]),
+            por_palabras(0.5, 1.0, &[("dos", 0.5)]),
+        ];
+        let mut subs = corto();
+        legibles(&mut subs);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].apariciones().len(), 2);
+        let mut subs = corto();
+        subs[1].palabras.clear();
+        legibles(&mut subs);
+        assert_eq!(subs[0].texto, "s0 s0");
+        assert!(subs[0].palabras.is_empty());
+    }
+
+    #[test]
+    fn only_the_voices_captions_come_up_word_by_word() {
+        let palabras = [("Hola", 1.0, 1.4), ("a", 1.4, 1.5), ("todos", 1.6, 2.4)];
+        let mut trabajo = Trabajo::default();
+        trabajo.analisis.clips.push(ClipAnalisis {
+            id: "a".to_owned(),
+            duracion: 5.0,
+            transcripcion: Some(crate::entrada::Transcripcion {
+                palabras: palabras
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (txt, ini, fin))| Palabra {
+                        i,
+                        ini: *ini,
+                        fin: *fin,
+                        txt: (*txt).to_owned(),
+                        ..Palabra::default()
+                    })
+                    .collect(),
+            }),
+            ..ClipAnalisis::default()
+        });
+        trabajo.inventario.videos.push(crate::entrada::VideoInventario {
+            id: "a".to_owned(),
+            ruta: "a.mp4".to_owned(),
+            duracion: 5.0,
+            ..Default::default()
+        });
+        trabajo.plan.tomas.push(crate::entrada::Toma {
+            clip: "a".to_owned(),
+            desde: Some(0),
+            hasta: Some(2),
+            ..Default::default()
+        });
+        trabajo.plan.subtitulos.push(Subtitulo {
+            texto: "Hola a todos".to_owned(),
+            desde: Some(0),
+            hasta: Some(2),
+            ..Subtitulo::default()
+        });
+        let subs = |trabajo: &Trabajo| construir_linea(trabajo).unwrap().subtitulos;
+        let enteros = subs(&trabajo);
+        assert!(enteros[0].palabras.is_empty());
+
+        trabajo.plan.subtitulos[0].palabra_a_palabra = true;
+        let sueltos = subs(&trabajo);
+        // The line is the same; its words start where they are said.
+        assert_eq!((sueltos[0].ini, sueltos[0].fin), (enteros[0].ini, enteros[0].fin));
+        let tiempos: Vec<f64> = sueltos[0].palabras.iter().map(|p| p.ini).collect();
+        assert_eq!(tiempos.len(), 3);
+        assert!((tiempos[2] - tiempos[0] - 0.6).abs() < 1e-9, "{tiempos:?}");
+
+        trabajo.plan.subtitulos[0].estilo = Some("clave".to_owned());
+        assert!(subs(&trabajo)[0].palabras.is_empty());
     }
 
     #[test]

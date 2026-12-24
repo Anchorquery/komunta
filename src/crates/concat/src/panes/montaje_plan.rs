@@ -22,7 +22,9 @@ use crate::i18n::{t, tf};
 /// When the settings say so, the plan then goes back once with what the
 /// review finds to fix, laid out for a `horizontal` or upright main frame
 /// (see [`plan::repasar`]); a second pass that fails leaves the first plan.
-/// A failure is said in a sentence; a cancelled run, empty.
+/// A failure is said in a sentence; a cancelled run, empty. When it is
+/// Gemini's quota, the job's `estado.json` also says when it renews
+/// ([`estado::cuota_hasta`]), for whoever can wait for it.
 pub(crate) fn planificar(
     datos: &Datos,
     claves: HashMap<String, String>,
@@ -41,7 +43,7 @@ pub(crate) fn planificar(
         plantilla: &pedido.receta.id,
         reglas: &reglas,
         entorno: Entorno {
-            config: datos.ajustes(ia),
+            config: super::montaje_ia_local::con_ollama(datos.ajustes(ia)),
             claves,
             cuota: datos.carpeta_cache(),
             parada: parada.bandera(),
@@ -66,6 +68,11 @@ pub(crate) fn planificar(
         Err(_) if parada.cancelada() => Err(String::new()),
         Err(fallo) => {
             log::warn!("montaje: no plan: {fallo}");
+            if let plan::Fallo::Cuota(renovacion) = &fallo
+                && let Err(error) = estado::esperar_cuota(&carpeta, *renovacion, Map::new())
+            {
+                log::warn!("montaje: when the quota renews was not kept: {error}");
+            }
             Err(fallo.to_string())
         }
     }
@@ -88,7 +95,7 @@ pub(crate) fn corregir(
         plantilla: &encargo.receta.id,
         reglas: &reglas,
         entorno: Entorno {
-            config: datos.ajustes(ia),
+            config: super::montaje_ia_local::con_ollama(datos.ajustes(ia)),
             claves,
             cuota: datos.carpeta_cache(),
             parada: parada.bandera(),

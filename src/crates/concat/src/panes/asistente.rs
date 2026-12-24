@@ -11,14 +11,18 @@
 //! whole turn back. What the AI says, its plan, the tool it is using and
 //! the calls that wait for a yes come back here as messages
 //! ([`super::asistente_persona`]); Stop and the answers go back the same
-//! way. The conversation is the open project's: closing it forgets it.
+//! way. The conversation is the open project's: it is kept in its folder
+//! ([`asistente::guardado`]) as each turn is sent and as it ends, forgotten
+//! here when the project closes and taken up again when it opens.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use asistente::externo::Faceta;
+use asistente::guardado::{self, Guardada};
 use asistente::{Conversacion, Estado, Evento, Fin, Limites, Proveedor, Tarea};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, SharedString, StyledText, VecModel};
@@ -29,6 +33,7 @@ use crate::panes::guion::GuionMsg;
 use crate::panes::montaje::MontajeMsg;
 use crate::panes::asistente_externo::{self, Abierto};
 use crate::panes::asistente_dictado::Dictado;
+use crate::panes::asistente_exportar;
 use crate::panes::asistente_ia;
 use crate::panes::asistente_opciones::{self, Opcion};
 use crate::panes::asistente_persona::{self, EnVentana, Mando};
@@ -53,11 +58,17 @@ Si la tarea tiene más de dos pasos, escribe primero el plan con plan_escribir y
 Las herramientas vienen por familias y al principio solo tienes las del núcleo: \
 usar una herramienta de otra familia la activa, y herramientas_buscar te dice cuáles hay para lo que buscas. \
 Después de un cambio que se ve (un zoom, un título, un texto detrás de la persona), mira el resultado con ver_fotograma antes de darlo por bueno. \
-Algunas llamadas esperan el sí de la persona (traer un archivo, quitar muchos clips, cambiar el tamaño del vídeo): \
-si dice que no, no insistas; propón otra cosa o pregunta. \
+Al cortar a alguien que habla, corta entre frases, nunca a mitad de una. \
+No escribas como título o texto destacado lo que ya dice un subtítulo en ese momento. \
+Antes de usar un vídeo o una foto del proyecto, mira qué es; ponlo encima de quien habla solo si enseña lo que está diciendo, \
+y si no hay nada que encaje, deja a la persona a la vista y dilo. \
+No pidas permiso en el chat para usar una herramienta: úsala. \
+Si una vuelve diciendo que la persona no la ha permitido, no insistas; propón otra cosa o pregunta. \
 Haz lo que se te pide y nada más; si algo no está claro, pregunta antes de editar. \
 Cuando acabes, escribe una o dos frases con lo que has hecho. \
 Todo lo que hagas en un turno se deshace con un solo Ctrl+Z. \
+Para sacar el vídeo a un archivo está exportar_video, de la familia proyecto: úsala solo si la persona pide exportar, \
+y al acabar dile la ruta de cada archivo tal como la devuelve. \
 Si el proyecto se montó con IA, recortar el montaje (palabras, tomas, subtítulos, recursos) se hace en su guion, con la familia guion: \
 esos cambios se ven en el panel Guion, no entran en el Ctrl+Z del turno y llegan al vídeo con guion_aplicar, que se hace al acabar el turno. \
 Montar o rehacer con IA (familia montaje) también empieza al acabar el turno, y gasta: pídelo solo si la persona lo quiere. \
@@ -94,6 +105,9 @@ pub enum AsistenteMsg {
     AgentChosen(i32),
     /// One of the choices under the field set: the choice, the value.
     OptionChosen(i32, i32),
+    /// Whether calls ask first, from now on: the lock under the field, or
+    /// Settings.
+    AsksChosen(bool),
     /// The microphone button: a take begun, or ended and transcribed.
     Dictate,
     /// What whisper heard in the take.
@@ -146,8 +160,34 @@ struct Linea {
     meta: String,
 }
 
+impl Linea {
+    /// The line as it is kept with the project.
+    fn guardada(&self) -> guardado::Linea {
+        guardado::Linea {
+            quien: self.quien as u8,
+            texto: self.texto.clone(),
+            meta: self.meta.clone(),
+        }
+    }
+
+    /// A line kept, back in the chat; `None` for one from who knows whom.
+    fn leida(linea: guardado::Linea) -> Option<Self> {
+        let quien = [Quien::Persona, Quien::Asistente, Quien::Aviso, Quien::Accion]
+            .into_iter()
+            .find(|quien| *quien as u8 == linea.quien)?;
+        Some(Self {
+            quien,
+            texto: linea.texto,
+            meta: linea.meta,
+        })
+    }
+}
+
 /// The chat's state.
 pub struct AsistentePane {
+    /// The folder of the project the conversation is about, and is kept
+    /// in; none while no project is open.
+    proyecto: Option<PathBuf>,
     lineas: Vec<Linea>,
     /// Taken by the turn under way, and given back when it ends.
     conversacion: Option<Conversacion>,
@@ -177,6 +217,9 @@ pub struct AsistentePane {
     modelos: Vec<String>,
     /// The choices under the field, for the agent in use.
     opciones: Vec<Opcion>,
+    /// Whether calls ask first, as the lock shows it; the preferences are
+    /// what a call goes by.
+    pide: bool,
     /// Bumped whenever the lines must be drawn again.
     revision: u64,
     publicado: Cell<u64>,
@@ -187,6 +230,7 @@ pub struct AsistentePane {
 impl Default for AsistentePane {
     fn default() -> Self {
         Self {
+            proyecto: None,
             lineas: Vec::new(),
             conversacion: Some(Conversacion::default()),
             externo: None,
@@ -201,6 +245,7 @@ impl Default for AsistentePane {
             agente: 0,
             modelos: Vec::new(),
             opciones: Vec::new(),
+            pide: false,
             revision: 1,
             publicado: Cell::new(0),
             dictado: Dictado::default(),
@@ -226,17 +271,60 @@ impl AsistentePane {
         self.conversacion.is_none()
     }
 
-    /// Forgets the conversation, as when the project closes; the seat it
-    /// holds stays.
+    /// Forgets the conversation, as when the project closes - its file
+    /// stays; the seat it holds stays too, and so does the count of turns:
+    /// one given up on may still end, and must not be taken for the next.
+    /// A turn under way is told to stop: with its project closed it has
+    /// nothing left to edit, and would go on asking the AI and exporting.
     pub fn olvidar(&mut self) {
+        if self.ocupado() {
+            self.guardar();
+        }
+        if let Some(mando) = &self.mando {
+            mando.parar();
+        }
         *self = Self {
             sustituido: self.sustituido,
             agente: self.agente,
             modelos: std::mem::take(&mut self.modelos),
             opciones: std::mem::take(&mut self.opciones),
+            pide: self.pide,
             revision: self.revision + 1,
+            turnos: self.turnos,
             ..Self::default()
         };
+    }
+
+    /// Takes up the conversation kept with the project in the folder
+    /// `proyecto`, which has just opened: its own and no other's.
+    pub fn recuperar(&mut self, proyecto: &Path) {
+        self.olvidar();
+        let Guardada { conversacion, lineas } = guardado::leer(proyecto);
+        self.plan = conversacion.plan.clone();
+        self.conversacion = Some(conversacion);
+        self.lineas = lineas.into_iter().filter_map(Linea::leida).collect();
+        self.proyecto = Some(proyecto.to_owned());
+    }
+
+    /// Keeps the conversation with its project; with a turn under way, as
+    /// it was before it, and the chat as it is. Not being able to is no
+    /// reason to stop the person: it goes to the log.
+    fn guardar(&self) {
+        let conversacion = self.conversacion.as_ref().or(self.antes.as_ref());
+        let (Some(proyecto), Some(conversacion)) = (&self.proyecto, conversacion) else {
+            return;
+        };
+        let lineas: Vec<guardado::Linea> = self.lineas.iter().map(Linea::guardada).collect();
+        if let Err(error) = guardado::escribir(proyecto, conversacion, &lineas) {
+            log::warn!("asistente: the conversation was not kept in {}: {error}", proyecto.display());
+        }
+    }
+
+    /// How far the export the agent asked for has got, while it waits.
+    pub(crate) fn avance(&mut self, etapa: &str, hecho: f32) {
+        if self.ocupado() {
+            self.estado = format!("{etapa} · {:.0} %", hecho * 100.0);
+        }
     }
 
     /// Applies one message.
@@ -248,6 +336,7 @@ impl AsistentePane {
             }
             AsistenteMsg::Send(texto) => self.enviar(texto.trim(), studio),
             AsistenteMsg::Shown => {
+                self.pide = studio.prefs.asistente.asks;
                 if self.opciones.is_empty() {
                     self.al_dia(studio);
                 }
@@ -255,7 +344,12 @@ impl AsistentePane {
             AsistenteMsg::Event(evento) => self.evento(evento),
             AsistenteMsg::Ask(pregunta) => self.preguntar(pregunta, studio),
             AsistenteMsg::Answer(si) => self.responder(si),
-            AsistenteMsg::Stop => self.parar(),
+            AsistenteMsg::Stop => {
+                if self.ocupado() {
+                    self.parar();
+                    asistente_exportar::parar(studio);
+                }
+            }
             AsistenteMsg::GiveUp(turno) => self.abandonar(turno, studio),
             AsistenteMsg::Finished(acabado) => {
                 let Acabado {
@@ -278,12 +372,22 @@ impl AsistentePane {
             }
             AsistenteMsg::Clear => {
                 if !self.ocupado() {
+                    let proyecto = self.proyecto.take();
                     self.olvidar();
+                    self.proyecto = proyecto;
+                    // Nothing said any more: its file goes too.
+                    self.guardar();
                     self.al_dia(studio);
                 }
             }
             AsistenteMsg::AgentChosen(indice) => self.cambiar_de_agente(indice, studio),
             AsistenteMsg::OptionChosen(opcion, valor) => self.elegir(opcion, valor, studio),
+            // Also with a turn under way: its next call goes by it.
+            AsistenteMsg::AsksChosen(pide) => {
+                studio.prefs.asistente.asks = pide;
+                studio.prefs.save(&studio.host.dirs);
+                self.pide = pide;
+            }
             AsistenteMsg::Dictate => self.dictado.alternar(studio),
             AsistenteMsg::Dictated(resultado) => self.dictado.transcrito(resultado, studio),
         }
@@ -295,6 +399,7 @@ impl AsistentePane {
     fn al_dia(&mut self, studio: &Studio) {
         let id = &studio.prefs.server.agent;
         self.agente = asistente_externo::indice(id);
+        self.pide = studio.prefs.asistente.asks;
         self.opciones = if id.is_empty() {
             self.modelos = asistente_ia::modelos(studio);
             asistente_opciones::propias(&self.modelos, &studio.prefs.asistente)
@@ -369,6 +474,7 @@ impl AsistentePane {
         };
         self.decir(Quien::Persona, texto.to_owned());
         self.antes = Some(conversacion.clone());
+        self.guardar();
         self.turnos += 1;
         let numero = self.turnos;
         self.desde = Some(Instant::now());
@@ -442,6 +548,7 @@ impl AsistentePane {
         }
         match evento {
             Evento::Pensando => self.estado = t("asistente.thinking"),
+            Evento::OtroModelo(modelo) => self.estado = tf("asistente.otherModel", &[&modelo]),
             Evento::Herramienta(nombre) => {
                 let etiqueta = etiqueta(&nombre);
                 self.estado = format!("{etiqueta}…");
@@ -453,8 +560,12 @@ impl AsistentePane {
     }
 
     /// A call waits for the person's yes: the pane is put on screen if it
-    /// is not, so the question is seen.
+    /// is not, so the question is seen. With the questions off in Settings,
+    /// as they come, it goes ahead.
     fn preguntar(&mut self, pregunta: Pregunta, studio: &mut Studio) {
+        let Some(pregunta) = por_contestar(pregunta, studio.prefs.asistente.asks) else {
+            return;
+        };
         if !studio.dock.contains(PaneKind::Asistente) {
             self.alternar(studio);
         }
@@ -534,6 +645,7 @@ impl AsistentePane {
             }
         }
         self.conversacion = Some(conversacion);
+        self.guardar();
     }
 
     fn decir(&mut self, quien: Quien, texto: String) {
@@ -559,6 +671,7 @@ impl AsistentePane {
         let panel = app.global::<AsistentePanel>();
         panel.set_busy(self.ocupado());
         panel.set_status(self.estado.as_str().into());
+        panel.set_asks(self.pide);
         panel.set_asking(!self.preguntas.is_empty());
         if let Some(pregunta) = self.preguntas.front() {
             let titulo = tf("asistente.approve.title", &[&etiqueta(&pregunta.herramienta)]);
@@ -733,6 +846,7 @@ fn etiqueta(herramienta: &str) -> String {
         "sticker_generar" => "stickerGenerar",
         "project_set_video" => "projectSetVideo",
         "edit_apply" => "editApply",
+        "exportar_video" => "exportarVideo",
         // The MCP server's way of looking at a frame, for outside agents.
         "ver_fotograma" | "preview_frame" => "verFotograma",
         "zoom_en" => "zoomEn",
@@ -889,6 +1003,18 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
+/// The question, when somebody has to answer it: with `pregunta_antes`
+/// off it is answered yes here, and noted in the log.
+fn por_contestar(pregunta: Pregunta, pregunta_antes: bool) -> Option<Pregunta> {
+    if pregunta_antes {
+        return Some(pregunta);
+    }
+    log::info!("asistente: {} goes ahead without asking", pregunta.herramienta);
+    // A caller gone meanwhile has nobody to tell.
+    let _ = pregunta.respuesta.send(true);
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,6 +1027,23 @@ mod tests {
         nombres.extend(asistente_recetas::herramientas().into_iter().map(|h| h.nombre));
         for nombre in nombres {
             assert_ne!(etiqueta(&nombre), nombre, "{nombre} has no label");
+        }
+    }
+
+    #[test]
+    fn a_question_answers_itself_unless_settings_say_to_ask() {
+        assert!(!crate::prefs::Preferences::default().asistente.asks, "off as it comes");
+        for asks in [false, true] {
+            let (respuesta, espera) = std::sync::mpsc::channel();
+            let pregunta = Pregunta {
+                herramienta: "media_import".to_owned(),
+                detalle: String::new(),
+                respuesta,
+                del_turno: true,
+            };
+            let queda = por_contestar(pregunta, asks);
+            assert_eq!(queda.is_some(), asks);
+            assert_eq!(espera.try_recv().ok(), (!asks).then_some(true));
         }
     }
 
@@ -924,6 +1067,81 @@ mod tests {
                 pieza("segundo\nfin", 0, "2.", DENTRO),
             ]
         );
+    }
+
+    /// A project's folder of its own, gone when the test ends.
+    struct Proyecto(PathBuf);
+
+    impl Proyecto {
+        fn nuevo(nombre: &str) -> Self {
+            let ruta = std::env::temp_dir().join(format!("komunta-chat-{nombre}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&ruta);
+            std::fs::create_dir_all(&ruta).unwrap();
+            Self(ruta)
+        }
+    }
+
+    impl Drop for Proyecto {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dichos(chat: &AsistentePane) -> Vec<(Quien, &str)> {
+        chat.lineas.iter().map(|linea| (linea.quien, linea.texto.as_str())).collect()
+    }
+
+    #[test]
+    fn each_project_opens_with_its_own_conversation() {
+        let (boda, corto) = (Proyecto::nuevo("boda"), Proyecto::nuevo("corto"));
+        let mut chat = AsistentePane::default();
+        chat.recuperar(&boda.0);
+        chat.decir(Quien::Persona, "corta la boda".into());
+        chat.decir(Quien::Accion, "Cortando".into());
+        chat.conversacion = Some(Conversacion {
+            mensajes: vec![asistente::Mensaje::del_usuario("corta la boda")],
+            ..Conversacion::default()
+        });
+        chat.guardar();
+
+        chat.olvidar();
+        assert!(chat.lineas.is_empty() && chat.proyecto.is_none());
+        chat.recuperar(&corto.0);
+        assert!(dichos(&chat).is_empty());
+        assert_eq!(chat.conversacion, Some(Conversacion::default()));
+        chat.guardar();
+
+        chat.recuperar(&boda.0);
+        assert_eq!(dichos(&chat), [(Quien::Persona, "corta la boda"), (Quien::Accion, "Cortando")]);
+        let conversacion = chat.conversacion.as_ref().unwrap();
+        assert_eq!(conversacion.mensajes[0].texto(), "corta la boda");
+    }
+
+    #[test]
+    fn a_project_closed_mid_turn_keeps_the_question_and_stops_the_turn() {
+        let proyecto = Proyecto::nuevo("a-medias");
+        let mut chat = AsistentePane::default();
+        chat.recuperar(&proyecto.0);
+        chat.decir(Quien::Persona, "exporta".into());
+        chat.antes = chat.conversacion.take();
+        let (turno, mando) = asistente_persona::par(0);
+        chat.mando = Some(mando);
+
+        chat.olvidar();
+        assert!(turno.parada().load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!chat.ocupado());
+        chat.recuperar(&proyecto.0);
+        assert_eq!(dichos(&chat), [(Quien::Persona, "exporta")]);
+    }
+
+    #[test]
+    fn the_export_s_progress_shows_only_while_a_turn_waits_for_it() {
+        let mut chat = AsistentePane::default();
+        chat.avance("Renderizando", 0.5);
+        assert_eq!(chat.estado, "");
+        chat.conversacion = None;
+        chat.avance("Renderizando", 0.426);
+        assert_eq!(chat.estado, "Renderizando · 43 %");
     }
 
     #[test]
@@ -960,11 +1178,12 @@ mod tests {
     }
 
     #[test]
-    fn the_script_and_montage_tools_have_their_labels() {
+    fn the_script_montage_and_export_tools_have_their_labels() {
         let nombres = crate::panes::asistente_guion::herramientas()
             .into_iter()
             .chain(crate::panes::asistente_montaje::herramientas())
             .chain(crate::panes::asistente_carpeta::herramientas())
+            .chain(asistente_exportar::herramientas())
             .map(|h| h.nombre);
         for nombre in nombres {
             assert_ne!(etiqueta(&nombre), nombre, "{nombre} has no label");

@@ -209,6 +209,9 @@ fn tipos_recurso(n: usize, recurso: &Value, errores: &mut Vec<String>) {
     let donde = format!("recursos[{n}]");
     enteros(recurso, &donde, &["subtitulo", "toma", "palabra"], "un número entero", errores);
     numeros(recurso, &donde, &["dur", "desde_seg", "seg"], true, errores);
+    if recurso.get("motivo").is_some_and(|m| !m.is_null() && !m.is_string()) {
+        errores.push(format!("{donde}.motivo debe ser texto."));
+    }
     let posicion = &recurso["garabato_pos"];
     let en_cuadro = |x: &Value| es_numero(x) && (0.0..=1.0).contains(&real(x));
     let bien = posicion.is_null() || posicion.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(en_cuadro));

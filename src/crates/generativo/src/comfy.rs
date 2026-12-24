@@ -126,6 +126,27 @@ impl Comfy {
         })
     }
 
+    /// Los archivos que ve en `carpeta` de sus modelos (`vae`), estén en
+    /// el disco que estén; con `/` también en Windows.
+    pub fn modelos(&self, carpeta: &str) -> Result<Vec<String>, String> {
+        let archivos: Vec<String> = self
+            .agente
+            .get(&format!("{}/models/{carpeta}", self.url))
+            .call()
+            .map_err(|error| self.explicar(error))?
+            .into_json()
+            .map_err(|error| format!("ComfyUI contestó algo que no se entiende: {error}"))?;
+        Ok(archivos.into_iter().map(|a| a.replace('\\', "/")).collect())
+    }
+
+    /// Suelta los modelos que tiene en la tarjeta, para quien la necesite.
+    pub fn soltar(&self) {
+        let _ = self
+            .agente
+            .post(&format!("{}/free", self.url))
+            .send_json(json!({"unload_models": true, "free_memory": true}));
+    }
+
     /// Encola el grafo `prompt`; su id.
     pub fn encolar(&self, prompt: &Value) -> Result<String, String> {
         let respuesta = self

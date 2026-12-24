@@ -5,18 +5,19 @@
 //! words or from a frame, a picture, a bigger picture or video, smoother
 //! motion and a picture without its background - made on this computer
 //! by ComfyUI (`crates/generativo`), and by Google's API only when the
-//! local one cannot. What comes out lands in `<project>/generado` and is
+//! call says so, which costs money and has a card of its own. What comes out lands in `<project>/generado` and is
 //! brought into the project's media, so each call asks first, saying
 //! where it will run.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use asistente::{Clase, Herramienta, Salida, Tipo};
 use concat_api::Request;
 use concat_mcp::Backend;
 use concat_project::model::Project;
-use generativo::{Config, Formato, Generador, Pedido};
+use generativo::{Config, Formato, Generador, Motor, Pedido};
 use serde_json::{Value, json};
 
 use super::asistente_ia;
@@ -35,6 +36,9 @@ pub const INTERPOLAR: &str = "interpolar_fotogramas";
 /// A picture without its background.
 pub const FONDO: &str = "quitar_fondo_imagen";
 
+/// Words read aloud by a voice on this computer.
+pub const VOZ: &str = "voz_en_off";
+
 const FAMILIA: &str = "generativa";
 
 /// The longest side of a frame handed to a video model as its start.
@@ -42,7 +46,7 @@ const LADO_PARTIDA: u32 = 1280;
 
 /// Whether `nombre` is one of these tools.
 pub fn es_generativa(nombre: &str) -> bool {
-    [ESTADO, VIDEO, IMAGEN, AMPLIAR, INTERPOLAR, FONDO].contains(&nombre)
+    [ESTADO, VIDEO, IMAGEN, AMPLIAR, INTERPOLAR, FONDO, VOZ].contains(&nombre)
 }
 
 /// The tools, as the agent sees them.
@@ -56,6 +60,11 @@ pub fn herramientas() -> Vec<Herramienta> {
             "tiempo": {"type": "number", "description": "segundo de la línea de tiempo"}
         }
     });
+    let motor = json!({
+        "type": "string",
+        "enum": ["local", "google"],
+        "description": "local por defecto. google cobra: solo si lo local ha fallado o la persona lo pide"
+    });
     vec![
         Herramienta::nueva(
             ESTADO,
@@ -68,10 +77,10 @@ pub fn herramientas() -> Vec<Herramienta> {
         ),
         Herramienta::nueva(
             VIDEO,
-            "Genera un clip de vídeo con IA (Wan 2.2 en local; Google si lo local no puede) y lo trae a Medios del \
+            "Genera un clip de vídeo con IA (Wan 2.2, en local) y lo trae a Medios del \
              proyecto; luego ponlo en la línea de tiempo con clip_add. De un texto, o de una imagen de partida y un \
              texto que diga cómo se mueve (imagen a vídeo: sirve el fotograma actual del proyecto). Escribe el prompt en \
-             inglés, concreto: sujeto, acción, entorno, luz, plano y movimiento de cámara. De 1 a 5 s; tarda minutos.",
+             inglés, concreto: sujeto, acción, entorno, luz, plano y movimiento de cámara. De 1 a 5 s; tarda: unos 10 minutos por 2 s en una tarjeta de 12 GB.",
             json!({
                 "type": "object",
                 "properties": {
@@ -81,7 +90,8 @@ pub fn herramientas() -> Vec<Herramienta> {
                     "formato": {"type": "string", "enum": ["horizontal", "vertical", "cuadrado"], "description": "el del proyecto si no se dice"},
                     "partida": fuente,
                     "semilla": {"type": "integer", "description": "para repetir un resultado"},
-                    "flujo": {"type": "string", "description": "id de un flujo concreto (ia_local_estado los lista)"}
+                    "flujo": {"type": "string", "description": "id de un flujo concreto (ia_local_estado los lista)"},
+                    "motor": motor
                 },
                 "required": ["prompt"]
             }),
@@ -90,7 +100,7 @@ pub fn herramientas() -> Vec<Herramienta> {
         ),
         Herramienta::nueva(
             IMAGEN,
-            "Genera una imagen con IA (Z-Image Turbo en local; Google si lo local no puede) y la trae a Medios: un \
+            "Genera una imagen con IA (en local) y la trae a Medios: un \
              fondo, un recurso, una portada, una imagen de partida para generar_video. Prompt en inglés y concreto; si \
              lleva texto escrito, ponlo entre comillas.",
             json!({
@@ -99,7 +109,8 @@ pub fn herramientas() -> Vec<Herramienta> {
                     "prompt": {"type": "string"},
                     "formato": {"type": "string", "enum": ["horizontal", "vertical", "cuadrado"]},
                     "semilla": {"type": "integer"},
-                    "flujo": {"type": "string"}
+                    "flujo": {"type": "string"},
+                    "motor": motor
                 },
                 "required": ["prompt"]
             }),
@@ -150,21 +161,32 @@ pub fn herramientas() -> Vec<Herramienta> {
             Clase::Archivo,
             FAMILIA,
         ),
+        Herramienta::nueva(
+            VOZ,
+            "Lee un texto en voz alta con una voz de este ordenador y trae el audio a Medios: una voz en off. \
+             Devuelve su duración; ponlo en la línea de tiempo con clip_add. Escribe el texto como se dice: números, \
+             siglas y abreviaturas en letra, y frases cortas. No imita la voz de nadie.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "texto": {"type": "string"},
+                    "idioma": {"type": "string", "enum": ["es", "eu", "en"], "description": "el del texto"},
+                    "velocidad": {"type": "number", "minimum": 0.5, "maximum": 2, "description": "1 por defecto"}
+                },
+                "required": ["texto", "idioma"]
+            }),
+            Clase::Archivo,
+            FAMILIA,
+        ),
     ]
 }
 
 /// What a call to approve will do, in the person's words.
 pub fn detalle(nombre: &str, argumentos: &Value) -> Option<String> {
     let texto = |clave: &str| argumentos[clave].as_str().unwrap_or_default().to_owned();
-    // Said without starting anything: the card shows before the yes.
-    let local = generador_sin_clave()
-        .ok()
-        .zip(pedido_aproximado(nombre, argumentos).ok())
-        .is_some_and(|(generador, pedido)| generador.ira_en_local(&pedido));
-    let donde = if local || !matches!(nombre, VIDEO | IMAGEN) {
-        "en este ordenador, con ComfyUI"
-    } else {
-        "por la API de Google, con coste, porque ComfyUI no puede ahora"
+    let donde = match motor(argumentos) {
+        Motor::Local => "en este ordenador, con ComfyUI",
+        Motor::Google => "por la API de Google, con coste",
     };
     let que = match nombre {
         VIDEO => format!(
@@ -181,6 +203,10 @@ pub fn detalle(nombre: &str, argumentos: &Value) -> Option<String> {
             argumentos["factor"].as_f64().unwrap_or(2.0)
         ),
         INTERPOLAR => format!("Añadir fotogramas con IA ({donde}) y traer el resultado a Medios"),
+        VOZ => format!(
+            "Leer en voz alta en este ordenador y traer el audio a Medios: «{}»",
+            recortar(&texto("texto"))
+        ),
         FONDO => format!("Quitar el fondo de la imagen ({donde}) y traer el PNG a Medios"),
         _ => return None,
     };
@@ -195,6 +221,9 @@ pub fn ejecutar(
     argumentos: &Value,
     parada: &AtomicBool,
 ) -> Salida {
+    if nombre == VOZ {
+        return leer(vivo, ruta, argumentos, parada);
+    }
     let clave = vivo
         .en_ventana(|studio, _| Ok(asistente_ia::clave_google(studio)))
         .ok()
@@ -211,7 +240,7 @@ pub fn ejecutar(
         Ok(pedido) => pedido,
         Err(motivo) => return Salida::mal(Tipo::Error, motivo),
     };
-    let hecho = match generador.generar(&pedido, &destino, parada) {
+    let hecho = match generador.generar(&pedido, motor(argumentos), &destino, parada, &|_| {}) {
         Ok(hecho) => hecho,
         Err(motivo) if motivo.starts_with("parado") => return Salida::mal(Tipo::Cancelado, motivo),
         Err(motivo) => {
@@ -245,59 +274,95 @@ pub fn ejecutar(
     }))
 }
 
+/// The model and the voice that read `idioma`.
+fn voz_de(idioma: &str) -> Option<(&'static str, i32)> {
+    use concat_speech::tts;
+    let modelo = match idioma {
+        "es" => tts::DAVEFX_ID,
+        "eu" => tts::MAIDER_ID,
+        // Kokoro's Heart, its most natural voice.
+        "en" => return Some(("kokoro-int8-multi-lang-v1_0", 3)),
+        _ => return None,
+    };
+    tts::vits_voice(modelo).map(|voz| (modelo, voz))
+}
+
+/// Reads the call's words aloud into the project, and brings the sound
+/// into its media.
+fn leer(vivo: &mut Vivo, ruta: &str, argumentos: &Value, parada: &AtomicBool) -> Salida {
+    let idioma = argumentos["idioma"].as_str().unwrap_or_default();
+    let Some((modelo, voz)) = voz_de(idioma) else {
+        return Salida::mal(Tipo::Error, "idioma tiene que ser es, eu o en".to_owned());
+    };
+    let habla = vivo.en_ventana(|studio, _| {
+        Ok((studio.host.dirs.clone(), Arc::clone(&studio.host.speech)))
+    });
+    let (dirs, habla) = match habla {
+        Ok(habla) => habla,
+        Err(error) => return Salida::mal(Tipo::Error, error.message),
+    };
+    let hay = concat_speech::tts::Speech::status(&dirs)
+        .is_ok_and(|estado| estado.models.iter().any(|m| m.id == modelo && m.downloaded));
+    if !hay {
+        return Salida::mal(Tipo::Error, format!("la voz en «{idioma}» no está instalada ({modelo})"))
+            .con_sugerencia("dile a la persona que la instale en Ajustes, en el apartado de voces; no la descargues tú");
+    }
+    let pedido = concat_speech::tts::SpeakRequest {
+        model_id: modelo.to_owned(),
+        voice: voz,
+        reference: None,
+        text: argumentos["texto"].as_str().unwrap_or_default().to_owned(),
+        speed: argumentos["velocidad"].as_f64().unwrap_or(1.0) as f32,
+        pauses: None,
+        steps: None,
+        project: ruta.to_owned(),
+    };
+    // The read stops at its next sentence once the person stops the turn.
+    let hablado = std::thread::scope(|hilos| {
+        let lectura = hilos.spawn(|| habla.speak(&dirs, &pedido, |_| {}));
+        let mut avisado = false;
+        while !lectura.is_finished() {
+            if parada.load(Ordering::Relaxed) && !avisado {
+                habla.cancel();
+                avisado = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        lectura
+            .join()
+            .unwrap_or_else(|_| Err("la lectura se ha interrumpido".to_owned()))
+    });
+    let hablado = match hablado {
+        Ok(hablado) => hablado,
+        Err(motivo) if parada.load(Ordering::Relaxed) => return Salida::mal(Tipo::Cancelado, motivo),
+        Err(motivo) => return Salida::mal(Tipo::Error, motivo),
+    };
+    match vivo.call(Request::MediaImport {
+        path: ruta.to_owned(),
+        file: hablado.path.clone(),
+    }) {
+        Ok(vista) => Salida::bien(json!({
+            "archivo": hablado.path,
+            "mediaId": vista.get("createdId").or_else(|| vista.get("created_id")).cloned().unwrap_or(Value::Null),
+            "segundos": (hablado.duration * 100.0).round() / 100.0,
+            "siguiente": "ponlo en la línea de tiempo con clip_add (mediaId)",
+        })),
+        Err(error) => Salida::mal(Tipo::Error, error.message),
+    }
+}
+
+/// Who a call wants it made by.
+fn motor(argumentos: &Value) -> Motor {
+    if argumentos["motor"] == "google" { Motor::Google } else { Motor::Local }
+}
+
 /// The generator, with `ia-local.json` and the team's flows.
-fn generador(clave_google: Option<String>) -> Result<Generador, String> {
+pub(super) fn generador(clave_google: Option<String>) -> Result<Generador, String> {
     let datos = concat_host::dirs::AppDirs::locate()?.data;
     let ruta = Config::ruta(&datos);
     let config = Config::cargar(&ruta)?;
     let flujos = generativo::flujo::todos(Some(&Config::carpeta_flujos(&ruta)));
     Ok(Generador::new(config, flujos, clave_google))
-}
-
-/// The generator without Google's key, to say where a call will run.
-fn generador_sin_clave() -> Result<Generador, String> {
-    generador(None)
-}
-
-/// The request a call makes, without uploading or painting anything: for
-/// saying where it will run.
-fn pedido_aproximado(nombre: &str, argumentos: &Value) -> Result<Pedido, String> {
-    let marcador = PathBuf::from(if argumentos["partida"].is_object() {
-        "partida.png"
-    } else {
-        ""
-    });
-    Ok(match nombre {
-        VIDEO => Pedido::Video {
-            prompt: String::new(),
-            negativo: None,
-            imagen: (!marcador.as_os_str().is_empty()).then_some(marcador),
-            segundos: 5.0,
-            formato: Formato::Horizontal,
-            semilla: None,
-            flujo: argumentos["flujo"].as_str().map(str::to_owned),
-        },
-        IMAGEN => Pedido::Imagen {
-            prompt: String::new(),
-            formato: Formato::Horizontal,
-            semilla: None,
-            flujo: argumentos["flujo"].as_str().map(str::to_owned),
-        },
-        AMPLIAR => Pedido::Ampliar {
-            archivo: "a.png".into(),
-            factor: 2.0,
-        },
-        INTERPOLAR => Pedido::Interpolar {
-            archivo: "a.mp4".into(),
-            multiplicador: 2,
-            fps: 24.0,
-            camara_lenta: false,
-        },
-        FONDO => Pedido::QuitarFondo {
-            archivo: "a.png".into(),
-        },
-        _ => return Err(format!("{nombre} no genera nada")),
-    })
 }
 
 /// The request a call makes: its sources found, a frame painted to a file
@@ -357,6 +422,7 @@ fn pedido(
             )?;
             Ok(match nombre {
                 AMPLIAR => Pedido::Ampliar {
+                    medida: medida(&archivo),
                     archivo,
                     factor: if argumentos["factor"].as_f64() == Some(4.0) {
                         4.0
@@ -434,6 +500,20 @@ fn fuente(
     })
 }
 
+/// How a video is, so that a long one is enlarged in stretches; None for
+/// a picture, or what cannot be read.
+fn medida(archivo: &Path) -> Option<generativo::Medida> {
+    let info = concat_host::media::probe(&archivo.to_string_lossy()).ok()?;
+    let video = info.video?;
+    Some(generativo::Medida {
+        ancho: video.width,
+        alto: video.height,
+        fps: video.frame_rate,
+        segundos: info.duration?,
+        audio: info.audio.is_some(),
+    })
+}
+
 /// The frame a call asks for, or the project's own.
 fn formato(argumentos: &Value, proyecto: &Project) -> Formato {
     if let Some(nombre) = argumentos["formato"].as_str() {
@@ -462,7 +542,7 @@ mod tests {
     #[test]
     fn every_tool_is_of_the_family_and_what_writes_asks_first() {
         let herramientas = herramientas();
-        assert_eq!(herramientas.len(), 6);
+        assert_eq!(herramientas.len(), 7);
         for herramienta in &herramientas {
             assert!(es_generativa(&herramienta.nombre));
             assert_eq!(herramienta.familia, FAMILIA);
@@ -483,10 +563,9 @@ mod tests {
             texto.contains("3 s") && texto.contains("a lighthouse"),
             "{texto}"
         );
-        assert!(
-            texto.contains("ComfyUI") || texto.contains("Google"),
-            "{texto}"
-        );
+        assert!(texto.contains("ComfyUI") && !texto.contains("Google"), "{texto}");
+        let texto = detalle(VIDEO, &json!({"prompt": "x", "motor": "google"})).unwrap();
+        assert!(texto.contains("Google, con coste"), "{texto}");
         assert!(
             detalle(AMPLIAR, &json!({"factor": 4}))
                 .unwrap()

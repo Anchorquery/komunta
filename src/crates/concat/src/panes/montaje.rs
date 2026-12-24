@@ -26,7 +26,7 @@ use montaje::avance::{Avance, Parada};
 use montaje::entrada::Ritmo;
 use montaje::pedido;
 use montaje::proveedores::Proveedor;
-use montaje::receta::{self, Encuadre, ModoSubtitulos, Receta};
+use montaje::receta::{self, Aparicion, Encuadre, ModoSubtitulos, Receta};
 use montaje::{Datos, Encargo, Pedido};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -133,6 +133,8 @@ pub struct MontajePane {
     /// 0 a shot of another shape is fitted over a blur of itself, 1 it is
     /// cut to fill the frame.
     framing: i32,
+    /// 0 whole captions, 1 word by word.
+    words: i32,
     /// 0 as the kind of video has it, then script, voice, key phrases,
     /// none.
     captions: i32,
@@ -178,6 +180,7 @@ impl Default for MontajePane {
             pace: 0,
             flash: 0,
             framing: 0,
+            words: 0,
             captions: 0,
             script: String::new(),
             busy: false,
@@ -293,6 +296,7 @@ impl MontajePane {
                     "pace" => self.pace = value.clamp(0, 1),
                     "flash" => self.flash = value.clamp(0, 1),
                     "framing" => self.framing = value.clamp(0, 1),
+                    "words" => self.words = value.clamp(0, 1),
                     "captions" => self.captions = value.clamp(0, 4),
                     "vertical" => self.vertical = value != 0,
                     "wide" => self.wide = value != 0,
@@ -473,6 +477,7 @@ impl MontajePane {
         self.pace = i32::from(encargo.receta.ritmo == Ritmo::Agil);
         self.flash = i32::from(!encargo.receta.gigante);
         self.framing = i32::from(encargo.receta.encuadre == Encuadre::Llenar);
+        self.words = i32::from(encargo.receta.aparicion == Aparicion::Palabra);
         if !encargo.formatos.is_empty() {
             let has = |frame: &str| encargo.formatos.iter().any(|f| f == frame);
             self.vertical = has("vertical");
@@ -499,6 +504,7 @@ impl MontajePane {
             return;
         };
         self.captions = 0;
+        self.words = i32::from(recipe.aparicion == Aparicion::Palabra);
         if recipe.es_automatica() {
             return;
         }
@@ -645,10 +651,16 @@ impl MontajePane {
         } else {
             Encuadre::FondoBorroso
         };
+        let aparicion = if self.words == 1 {
+            Aparicion::Palabra
+        } else {
+            Aparicion::Linea
+        };
         let fit = |mut recipe: Receta| {
             recipe.ritmo = ritmo;
             recipe.gigante = gigante;
             recipe.encuadre = encuadre;
+            recipe.aparicion = aparicion;
             recipe.formato = frames[0].clone();
             recipe.formatos_extra = frames[1..].to_vec();
             if let Some(modo) = modo {
@@ -829,6 +841,7 @@ impl MontajePane {
             pace: self.pace,
             flash: self.flash,
             framing: self.framing,
+            words: self.words,
             captions: self.captions,
             script: self.script.as_str().into(),
             script_note: self.script_note.as_str().into(),
@@ -871,6 +884,7 @@ impl MontajePane {
         let mut data = MontajeSettingsData {
             data_folder: datos(studio).carpeta.to_string_lossy().as_ref().into(),
             recipes: recipes_folder(studio).to_string_lossy().as_ref().into(),
+            chat_asks: i32::from(studio.prefs.asistente.asks),
             ..MontajeSettingsData::default()
         };
         self.ajustes.publicar(studio, &mut data);

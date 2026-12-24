@@ -8,7 +8,7 @@ import { Button, CopyChip, DialogRow, DialogSection, Field, Modal, Progress } fr
 import { SegmentedControl } from "../primitives/segmented-control.slint";
 import { Select } from "../primitives/select.slint";
 import { AvatarData } from "../primitives/avatar.slint";
-import { Rail } from "../inspector/controls.slint";
+import { Check, Rail } from "../inspector/controls.slint";
 import { Wave } from "../primitives/wave.slint";
 import { Fmt } from "../util.slint";
 
@@ -55,6 +55,8 @@ export struct SpeechSheetData {
     samples-offered: bool,
     /// Reading in a sample from the bin rather than a named voice.
     use-sample: bool,
+    /// The person has said the sampled voice is theirs to copy.
+    consent: bool,
     /// Row in the sample list.
     sample: int,
     /// The chosen sample's name, or empty when the bin has none.
@@ -258,6 +260,7 @@ export component SpeechDialog inherits Modal {
     callback pauses-changed(value: float);
     callback reference-start-changed(seconds: float);
     callback use-sample-changed(on: bool);
+    callback consent-changed(on: bool);
     callback sample-changed(index: int);
     /// `tag` written into `text` at byte offset `at`, spaced as a word of
     /// its own. Rust does the writing: the expression language has no way
@@ -612,6 +615,29 @@ export component SpeechDialog inherits Modal {
                 }
             }
 
+            // A voice belongs to somebody: nothing is copied until the
+            // person says it is theirs, or that its owner agreed.
+            if root.samples.length > 0: HorizontalLayout {
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Check {
+                        checked: root.data.consent;
+                        toggled(on) => { root.consent-changed(on); }
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: I18n.t("speech.consent");
+                    color: Theme.fg;
+                    font-size: Theme.fs-sm;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
             // Kept: the few seconds the model listens to, saved under a
             // name - and a picture, if one is given - into the voice list
             // of every project and the Audio page's Voices.
@@ -630,7 +656,7 @@ export component SpeechDialog inherits Modal {
                 }
                 Button {
                     label: I18n.t("speech.save");
-                    enabled: root.data.save-name != "" && !root.data.saving;
+                    enabled: root.data.save-name != "" && root.data.consent && !root.data.saving;
                     clicked => { root.save-voice(); }
                 }
             }

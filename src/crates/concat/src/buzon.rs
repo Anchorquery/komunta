@@ -8,7 +8,10 @@
 //! ([`Corrida`]), laid out as a project in `REVISAR` that can be opened and
 //! retouched, and each of its frames written there as an MP4 with its
 //! captions beside it, with a short report. One folder at a time, in name
-//! order; the folder's `estado.json` says how it goes.
+//! order; the folder's `estado.json` says how it goes. One whose plan ran
+//! into Gemini's daily quota waits there and is tried again once it renews
+//! ([`montaje::buzon::esperar_cuota`]); any other failure is final until
+//! its `pedido.txt` is saved again.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,7 +21,8 @@ use concat_api::{Api, Event, ExportSpec};
 use concat_host::AppDirs;
 use concat_project::{Command, srt};
 use montaje::avance::{Avance, Parada};
-use montaje::buzon::{Buzon, PedidoBuzon};
+use montaje::buzon::{self, Buzon, PedidoBuzon};
+use montaje::estado::Renovacion;
 use montaje::receta::{self, Receta};
 use montaje::revision::{self, Aviso};
 use montaje::{Encargo, Pedido, estado, pedido};
@@ -77,6 +81,47 @@ struct Salida {
     informe: PathBuf,
 }
 
+/// Why a folder gave no video.
+#[derive(Debug, PartialEq)]
+enum Fallo {
+    /// Gemini's quota is spent; it renews then.
+    Cuota(Renovacion),
+    /// Anything else, in a sentence.
+    Otro(String),
+}
+
+impl From<String> for Fallo {
+    fn from(texto: String) -> Self {
+        Fallo::Otro(texto)
+    }
+}
+
+impl Fallo {
+    /// Why the job in `trabajo` got no plan: the quota when its state says
+    /// so, `error` otherwise.
+    fn del_plan(trabajo: &Path, error: String) -> Self {
+        estado::cuota_hasta(trabajo).map_or(Fallo::Otro(error), Fallo::Cuota)
+    }
+
+    /// Writes it as the state of `carpeta`: waiting for the quota, or done
+    /// with.
+    fn anotar(self, carpeta: &Path, nombre: &str) -> std::io::Result<()> {
+        match self {
+            Fallo::Cuota(renovacion) => {
+                let reanudar = buzon::esperar_cuota(carpeta, renovacion, SystemTime::now())?;
+                log::warn!("buzon: {nombre}: out of Gemini's quota, waiting until {reanudar}");
+                Ok(())
+            }
+            Fallo::Otro(error) => {
+                log::error!("buzon: {nombre}: {error}");
+                let mut extra = buzon::sin_espera();
+                extra.insert("error".into(), json!(error));
+                estado::guardar(carpeta, "error", extra)
+            }
+        }
+    }
+}
+
 impl Vigilante {
     /// One look: every folder ready, one after another.
     fn vuelta(&self) {
@@ -93,21 +138,16 @@ impl Vigilante {
         let escrito = match resultado {
             Ok(salida) => {
                 log::info!("buzon: {nombre} listo");
-                estado::guardar(
-                    carpeta,
-                    "listo",
-                    campos([
-                        ("proyecto", json!(salida.proyecto)),
-                        ("videos", json!(salida.videos)),
-                        ("informe", json!(salida.informe)),
-                        ("error", Value::Null),
-                    ]),
-                )
+                let mut extra = campos([
+                    ("proyecto", json!(salida.proyecto)),
+                    ("videos", json!(salida.videos)),
+                    ("informe", json!(salida.informe)),
+                    ("error", Value::Null),
+                ]);
+                extra.extend(buzon::sin_espera());
+                estado::guardar(carpeta, "listo", extra)
             }
-            Err(error) => {
-                log::error!("buzon: {nombre}: {error}");
-                estado::guardar(carpeta, "error", campos([("error", json!(error))]))
-            }
+            Err(fallo) => fallo.anotar(carpeta, &nombre),
         };
         if let Err(error) = escrito {
             log::warn!("buzon: {nombre}: the state was not written: {error}");
@@ -115,18 +155,28 @@ impl Vigilante {
     }
 
     /// The montage of `carpeta`, from its request to the videos.
-    fn montar(&self, carpeta: &Path, nombre: &str) -> Result<Salida, String> {
+    fn montar(&self, carpeta: &Path, nombre: &str) -> Result<Salida, Fallo> {
         let pedido_buzon = PedidoBuzon::de_carpeta(carpeta)
-            .map_err(|error| format!("no se pudo leer {}: {error}", montaje::buzon::PEDIDO))?;
+            .map_err(|error| format!("no se pudo leer {}: {error}", buzon::PEDIDO))?;
         let pedido = self.pedido(carpeta, nombre, &pedido_buzon)?;
         let faltan = montaje_analisis::faltan(&self.dirs, &self.prefs.montaje.ia, pedido.idioma.as_deref());
         if !faltan.is_empty() {
             return Err(format!(
                 "faltan modelos de transcripción ({}): descárgalos en Ajustes › Transcriptor",
                 faltan.join(", ")
-            ));
+            )
+            .into());
         }
-        self.fase(carpeta, "analizando", campos([("trabajo", json!(pedido.id))]));
+        // The count of tries stays: it is the quota's until there is a plan.
+        self.fase(
+            carpeta,
+            "analizando",
+            campos([
+                ("trabajo", json!(pedido.id)),
+                ("motivo", Value::Null),
+                ("reanudar", Value::Null),
+            ]),
+        );
         let proyecto = carpeta_libre(&self.buzon.revisar(), nombre);
         let corrida = Corrida {
             datos: datos_de(&self.dirs, &self.prefs.montaje),
@@ -138,7 +188,9 @@ impl Vigilante {
             version: 0,
             formatos: pedido_buzon.formatos.clone(),
         };
-        let mut encargo = corrida.planificar(&pedido, avisar)?;
+        let mut encargo = corrida
+            .planificar(&pedido, avisar)
+            .map_err(|error| Fallo::del_plan(&corrida.datos.trabajos().join(&pedido.id), error))?;
         if encargo.receta.formato != pedido_buzon.formatos[0] {
             log::warn!("buzon: {nombre}: the recipe's frame is not the one asked for");
         }
@@ -353,6 +405,34 @@ mod tests {
         assert_eq!(carpeta_libre(&destino, "Andoain"), destino.join("Andoain (2)"));
         assert_eq!(carpeta_libre(&destino, "Otro"), destino.join("Otro"));
         let _ = std::fs::remove_dir_all(&destino);
+    }
+
+    #[test]
+    fn only_a_spent_quota_leaves_the_folder_waiting() {
+        let raiz = std::env::temp_dir().join(format!("komunta-buzon-cuota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let (trabajo, carpeta) = (raiz.join("trabajo"), raiz.join("carpeta"));
+        // Any other failure is final, and says what it was.
+        estado::guardar(&trabajo, "planificando", Map::new()).unwrap();
+        let fallo = Fallo::del_plan(&trabajo, "google: no hay clave de API".into());
+        assert_eq!(fallo, Fallo::Otro("google: no hay clave de API".into()));
+        fallo.anotar(&carpeta, "video").unwrap();
+        let datos = estado::leer(&carpeta);
+        assert_eq!((datos["estado"].as_str(), datos["error"].as_str()), (Some("error"), Some("google: no hay clave de API")));
+
+        // What `montaje_plan` leaves in the job when the quota is spent.
+        let mut espera = campos([("estado", json!(estado::ESPERANDO_CUOTA))]);
+        espera.insert("reanudar".into(), json!("2099-01-02T09:05:00+01:00"));
+        std::fs::write(trabajo.join("estado.json"), json!(espera).to_string()).unwrap();
+        let fallo = Fallo::del_plan(&trabajo, "google: se acabó la cuota".into());
+        assert!(matches!(fallo, Fallo::Cuota(_)));
+        fallo.anotar(&carpeta, "video").unwrap();
+        let datos = estado::leer(&carpeta);
+        assert_eq!(datos["estado"], estado::ESPERANDO_CUOTA);
+        assert_eq!(datos["reanudar"], "2099-01-02T09:05:00+01:00");
+        assert!(datos["error"].is_null());
+        assert!(datos["motivo"].as_str().unwrap().contains("02/01 a las 09:05"));
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     #[test]

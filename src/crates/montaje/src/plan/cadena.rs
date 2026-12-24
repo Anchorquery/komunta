@@ -16,10 +16,11 @@ use super::cerebro::{Conector, Fallo, Material, planificar_como};
 use super::clis::{ClaudeCode, Codex, GeminiCli};
 use super::deepseek::DeepSeek;
 use super::google::Google;
+use super::ollama::Ollama;
 use super::openai::OpenAi;
 
 /// Every `ia.modo`, as the error lists them.
-const MODOS: [&str; 8] = ["manual", "claude_code", "codex", "gemini_cli", "anthropic", "openai", "google", "deepseek"];
+const MODOS: [&str; 9] = ["manual", "claude_code", "codex", "gemini_cli", "anthropic", "openai", "google", "deepseek", "ollama"];
 /// The planners that need a key, by their `ia.modo`.
 const CON_CLAVE: [&str; 4] = ["anthropic", "openai", "google", "deepseek"];
 
@@ -161,6 +162,7 @@ fn conector(modo: &str, entorno: &Entorno) -> Box<dyn Conector> {
         "anthropic" => Box::new(Anthropic::new(entorno, entorno.clave("anthropic"))),
         "openai" => Box::new(OpenAi::new(entorno, entorno.clave("openai"))),
         "deepseek" => Box::new(DeepSeek::new(entorno, entorno.clave("deepseek"))),
+        "ollama" => Box::new(Ollama::new(entorno)),
         _ => Box::new(Google::new(entorno, entorno.clave("google"))),
     }
 }

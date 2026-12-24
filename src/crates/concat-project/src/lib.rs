@@ -429,6 +429,22 @@ mod tests {
             None,
             "the clip's own black wins over the timeline's blur"
         );
+
+        editor
+            .apply(Command::UpdateClip {
+                clip_id: overlay.clone(),
+                patch: ClipPatch {
+                    background: Some(Some(Background::Blur { amount: 0.3 })),
+                    ..ClipPatch::default()
+                },
+            })
+            .expect("sets");
+        let timeline = editor.project().active();
+        assert_eq!(
+            timeline.background_of(timeline.clip(&overlay).expect("a clip")),
+            Some(&Background::Blur { amount: 0.3 }),
+            "a cutaway above with a background of its own draws it"
+        );
     }
 
     /// Fit is the size every picture starts at; fill covers the frame. A

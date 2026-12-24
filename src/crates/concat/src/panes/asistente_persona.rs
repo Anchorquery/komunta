@@ -80,7 +80,8 @@ impl Persona for EnVentana {
 fn esperar(espera: &mpsc::Receiver<bool>, parada: &AtomicBool) -> bool {
     loop {
         match espera.recv_timeout(VISTAZO) {
-            Ok(si) => return si,
+            // Off, the questions answer themselves: Stop is still a no.
+            Ok(si) => return si && !parada.load(Ordering::Relaxed),
             Err(RecvTimeoutError::Timeout) if !parada.load(Ordering::Relaxed) => {}
             Err(_) => return false,
         }
@@ -109,6 +110,8 @@ mod tests {
         mando.parar();
         assert!(turno.parar());
         assert!(!esperar(&espera, &turno.parada), "stopped: a no");
+        respuesta.send(true).unwrap();
+        assert!(!esperar(&espera, &turno.parada), "stopped, and a yes on its way: a no");
         drop(respuesta);
         assert!(!esperar(&espera, &AtomicBool::new(false)), "nobody to answer: a no");
     }

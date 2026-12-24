@@ -16,7 +16,7 @@
 //! genai is asynchronous; a turn runs on a thread of its own, so each
 //! request is driven to its end on a small runtime of that thread.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use genai::chat::{
@@ -29,7 +29,7 @@ use serde_json::json;
 
 use crate::conversacion::{Mensaje, Parte, Rol};
 use crate::herramienta::Imagen;
-use crate::proveedor::{Esfuerzo, Modo, Pedido, Proveedor};
+use crate::proveedor::{Esfuerzo, Evento, Modo, PARADO, Pedido, Proveedor, VISTAZO};
 
 /// How long one answer may take before the next model is asked.
 const ESPERA: Duration = Duration::from_secs(60);
@@ -75,14 +75,21 @@ impl Generico {
 
     fn pedir(&self, modelo: &str, pedido: &Pedido<'_>) -> Result<ChatResponse, String> {
         let (peticion, opciones) = peticion(pedido, self.esfuerzo);
-        let respuesta = self.motor.block_on(async {
-            tokio::time::timeout(ESPERA, self.cliente.exec_chat(modelo, peticion, Some(&opciones))).await
-        });
-        match respuesta {
-            Ok(Ok(respuesta)) => Ok(respuesta),
-            Ok(Err(error)) => Err(format!("{modelo}: {error}")),
-            Err(_) => Err(format!("{modelo} no contestó en {} s", ESPERA.as_secs())),
-        }
+        self.motor.block_on(async {
+            let inicio = Instant::now();
+            let mut llamada = std::pin::pin!(self.cliente.exec_chat(modelo, peticion, Some(&opciones)));
+            loop {
+                match tokio::time::timeout(VISTAZO, &mut llamada).await {
+                    Ok(respuesta) => return respuesta.map_err(|error| format!("{modelo}: {error}")),
+                    // Dropping the call closes it.
+                    Err(_) if (pedido.parar)() => return Err(PARADO.to_owned()),
+                    Err(_) if inicio.elapsed() >= ESPERA => {
+                        return Err(format!("{modelo} no contestó en {} s", ESPERA.as_secs()));
+                    }
+                    Err(_) => {}
+                }
+            }
+        })
     }
 }
 
@@ -96,6 +103,12 @@ impl Proveedor for Generico {
     fn responder(&mut self, pedido: &Pedido<'_>) -> Result<Mensaje, String> {
         let mut fallos = Vec::new();
         for modelo in &self.modelos {
+            if (pedido.parar)() {
+                return Err(PARADO.to_owned());
+            }
+            if !fallos.is_empty() {
+                (pedido.avisar)(Evento::OtroModelo(modelo.clone()));
+            }
             match self.pedir(modelo, pedido) {
                 Ok(respuesta) => return Ok(mensaje_de(respuesta)),
                 Err(fallo) => {
@@ -283,6 +296,8 @@ mod tests {
             mensajes: &mensajes,
             herramientas: &todas,
             modo,
+            parar: &|| false,
+            avisar: &|_| {},
         };
         let (lectura, opciones) = peticion(&pedido(Modo::SoloLeer(vec!["leer".into()])), Esfuerzo::Bajo);
         let nombres: Vec<String> = lectura.tools.unwrap().into_iter().map(|t| t.name.to_string()).collect();
