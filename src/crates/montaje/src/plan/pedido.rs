@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use analisis::descripcion::Descripcion;
 use serde_json::Value;
 
-use super::voz;
+use super::{imagenes, voz};
 use crate::entrada::Analisis;
 use crate::python::{lleno, numero, texto};
+use crate::reparto::Tramo;
 
 /// What the planner is told before the material; `{plantilla}` and
 /// `{reglas_plantilla}` are filled in.
@@ -141,6 +142,25 @@ pub(super) fn de_la_voz(inventario: &Value, analisis: &Value, dichos: &Analisis,
         .filter_map(|clip| Some((texto(&clip["id"]), clip["cara_cerca"].as_bool()?)))
         .collect();
     voz::pedido(&documentos, &descripciones(analisis), dichos, &caras, reglas)
+}
+
+/// What the AI is asked to choose the pictures with ([`imagenes::pedido`]):
+/// the job's documents, and what is `disponibles` with its descriptions.
+pub(super) fn de_las_imagenes(
+    trabajo: &Path,
+    inventario: &Value,
+    analisis: &Value,
+    hojas: &[PathBuf],
+    tramos: &[Tramo],
+    disponibles: &HashMap<String, f64>,
+) -> String {
+    let documentos: Vec<String> = lista(&inventario["documentos"]).map(documento).collect();
+    let descripciones = descripciones(analisis);
+    let esta = |elemento: &&Value| disponibles.contains_key(&texto(&elemento["id"]));
+    let clips = lista(&analisis["clips"]).filter(esta).map(|c| clip_sin_voz(c, &descripciones));
+    let fotos = lista(&inventario["imagenes"]).filter(esta).map(|i| imagen(i, &descripciones));
+    let material: Vec<String> = clips.chain(fotos).collect();
+    imagenes::pedido(&documentos, &material, &hojas_de_contacto(trabajo, hojas), tramos)
 }
 
 const CABECERA_CON_VOZ: &str = "## Clips con voz (transcripción; * = coletilla)\n\

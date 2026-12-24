@@ -43,6 +43,7 @@ pub mod montaje_corrida;
 pub mod montaje_analisis;
 pub mod montaje_descripcion;
 pub mod montaje_modelos;
+pub mod montaje_mirada;
 pub mod montaje_plan;
 pub mod generar;
 pub mod plantilla;

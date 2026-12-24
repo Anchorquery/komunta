@@ -21,10 +21,36 @@ const ALTO: u32 = 213;
 const POR_CELDA: usize = 3;
 /// The strip above the frames, for the label.
 const RENGLON: u32 = 20;
-const ANCHO_CELDA: u32 = ANCHO * POR_CELDA as u32 + 8;
-const ALTO_CELDA: u32 = ALTO + RENGLON;
-const CELDAS_POR_HOJA: usize = 12;
-const COLUMNAS: usize = 4;
+
+/// A colour below this is black to the eye.
+const NEGRO: u8 = 24;
+/// The share of a picture that is black when nothing is seen in it: a
+/// caption of several lines takes less than the rest.
+const NEGRO_MIN: f64 = 0.85;
+
+/// How a sheet is laid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Medidas {
+    /// A frame's box, in pixels.
+    pub ancho: u32,
+    /// Its height.
+    pub alto: u32,
+    /// Frames shown per cell.
+    pub por_celda: usize,
+    /// Cells across.
+    pub columnas: usize,
+    /// Cells on a sheet.
+    pub por_hoja: usize,
+}
+
+impl Medidas {
+    /// The sheets of the material: a glance at all of it.
+    pub const MATERIAL: Medidas = Medidas { ancho: ANCHO, alto: ALTO, por_celda: POR_CELDA, columnas: 4, por_hoja: 12 };
+
+    fn celda(&self) -> (u32, u32) {
+        (self.ancho * self.por_celda as u32 + 8, self.alto + RENGLON)
+    }
+}
 const FONDO: Rgb<u8> = Rgb([40, 40, 40]);
 const LETRA: Rgb<u8> = Rgb([255, 255, 0]);
 const CUERPO: f32 = 13.0;
@@ -35,7 +61,7 @@ const CALIDAD: u8 = 85;
 pub struct Celda {
     /// What it is: the id, the length and how much of it is speech.
     pub etiqueta: String,
-    /// The frames, at most three of them shown.
+    /// The frames, at most [`Medidas::por_celda`] of them shown.
     pub fotogramas: Vec<PathBuf>,
 }
 
@@ -68,8 +94,12 @@ pub fn celdas(trabajo: &Path, inventario: &Inventario) -> io::Result<Vec<Celda>>
 /// A frame that will not open leaves its box black: the sheet is a
 /// glance, and the rest of it still helps.
 pub fn generar(trabajo: &Path, celdas: &[Celda]) -> io::Result<Vec<PathBuf>> {
-    let carpeta = trabajo.join("hojas");
-    std::fs::create_dir_all(&carpeta)?;
+    generar_en(&trabajo.join("hojas"), celdas, Medidas::MATERIAL)
+}
+
+/// [`generar`], into `carpeta` and laid out as `medidas` says.
+pub fn generar_en(carpeta: &Path, celdas: &[Celda], medidas: Medidas) -> io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(carpeta)?;
     let fuente = lienzo::fuente()?;
     let letra = Letra {
         fuente: &fuente,
@@ -77,9 +107,9 @@ pub fn generar(trabajo: &Path, celdas: &[Celda]) -> io::Result<Vec<PathBuf>> {
         color: LETRA,
     };
     let mut hojas = Vec::new();
-    for (n, grupo) in celdas.chunks(CELDAS_POR_HOJA).enumerate() {
+    for (n, grupo) in celdas.chunks(medidas.por_hoja.max(1)).enumerate() {
         let ruta = carpeta.join(format!("hoja_{:02}.jpg", n + 1));
-        lienzo::guardar_jpeg(&dibujar_hoja(grupo, &letra), &ruta, CALIDAD)?;
+        lienzo::guardar_jpeg(&dibujar_hoja(grupo, &letra, medidas), &ruta, CALIDAD)?;
         hojas.push(ruta);
     }
     Ok(hojas)
@@ -109,20 +139,30 @@ struct Fotograma {
     ruta: PathBuf,
 }
 
-/// One sheet of up to [`CELDAS_POR_HOJA`] cells.
-fn dibujar_hoja(celdas: &[Celda], letra: &Letra) -> RgbImage {
-    let filas = celdas.len().div_ceil(COLUMNAS) as u32;
-    let mut hoja = RgbImage::from_pixel(COLUMNAS as u32 * ANCHO_CELDA, filas * ALTO_CELDA, FONDO);
+/// Whether there is next to nothing in the picture `ruta` but, perhaps,
+/// some words over it. A picture that cannot be read is not said to be.
+pub fn casi_negra(ruta: &Path) -> bool {
+    let Ok(foto) = foto::abrir(ruta).map(|foto| foto.to_rgb8()) else { return false };
+    let oscuros = foto.pixels().filter(|pixel| pixel.0.iter().all(|&c| c < NEGRO)).count();
+    oscuros as f64 >= NEGRO_MIN * f64::from(foto.width()) * f64::from(foto.height())
+}
+
+/// One sheet of up to [`Medidas::por_hoja`] cells.
+fn dibujar_hoja(celdas: &[Celda], letra: &Letra, medidas: Medidas) -> RgbImage {
+    let columnas = medidas.columnas.max(1);
+    let (ancho, alto) = medidas.celda();
+    let filas = celdas.len().div_ceil(columnas) as u32;
+    let mut hoja = RgbImage::from_pixel(columnas as u32 * ancho, filas * alto, FONDO);
     for (k, celda) in celdas.iter().enumerate() {
-        let x0 = (k % COLUMNAS) as u32 * ANCHO_CELDA;
-        let y0 = (k / COLUMNAS) as u32 * ALTO_CELDA;
+        let x0 = (k % columnas) as u32 * ancho;
+        let y0 = (k / columnas) as u32 * alto;
         letra.escribir(&mut hoja, &celda.etiqueta, (x0 + 3) as f32, (y0 + 2) as f32);
-        for (j, ruta) in celda.fotogramas.iter().take(POR_CELDA).enumerate() {
-            let caja = miniatura(ruta);
+        for (j, ruta) in celda.fotogramas.iter().take(medidas.por_celda).enumerate() {
+            let caja = miniatura(ruta, medidas);
             image::imageops::replace(
                 &mut hoja,
                 &caja,
-                i64::from(x0 + j as u32 * ANCHO),
+                i64::from(x0 + j as u32 * medidas.ancho),
                 i64::from(y0 + RENGLON),
             );
         }
@@ -132,12 +172,12 @@ fn dibujar_hoja(celdas: &[Celda], letra: &Letra) -> RgbImage {
 
 /// A frame fitted in its box - shrunk, never enlarged - and centred on
 /// black. Black alone when it will not open.
-fn miniatura(ruta: &Path) -> RgbImage {
+fn miniatura(ruta: &Path, medidas: Medidas) -> RgbImage {
     match foto::abrir(ruta) {
-        Ok(foto) => lienzo::en_caja(&foto, ANCHO, ALTO, false),
+        Ok(foto) => lienzo::en_caja(&foto, medidas.ancho, medidas.alto, false),
         Err(error) => {
             log::warn!("hojas: {} left black: {error}", ruta.display());
-            RgbImage::new(ANCHO, ALTO)
+            RgbImage::new(medidas.ancho, medidas.alto)
         }
     }
 }
@@ -177,6 +217,20 @@ mod tests {
         assert_eq!(celdas[0].fotogramas[1], trabajo.join("fotogramas/A_1.jpg"));
         assert_eq!(celdas[1].etiqueta, "logo (foto)");
         assert_eq!(celdas[1].fotogramas, [PathBuf::from("M/logo.png")]);
+    }
+
+    #[test]
+    fn a_black_picture_is_told_even_with_words_over_it() {
+        let trabajo = carpeta("negra");
+        let guardar = |nombre: &str, blancos: u32, fondo: u8| {
+            let ruta = trabajo.join(nombre);
+            RgbImage::from_fn(100, 100, |_, y| Rgb(if y < blancos { [255; 3] } else { [fondo; 3] })).save(&ruta).unwrap();
+            ruta
+        };
+        assert!(casi_negra(&guardar("texto.png", 10, 4)));
+        assert!(!casi_negra(&guardar("noche.png", 30, 4)));
+        assert!(!casi_negra(&guardar("gris.png", 0, 60)));
+        assert!(!casi_negra(&trabajo.join("falta.png")));
     }
 
     #[test]

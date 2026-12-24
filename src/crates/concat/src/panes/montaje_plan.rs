@@ -48,10 +48,16 @@ pub(crate) fn planificar(
             cuota: datos.carpeta_cache(),
             parada: parada.bandera(),
         },
+        imagenes_aparte: true,
     };
     match plan::preparar(&encargo, &mut avisar) {
         Ok(Resultado::Plan { cerebro, .. }) => {
             log::info!("montaje: planned by {cerebro}");
+            match plan::ilustrar(&encargo, &pedido.receta_final(&carpeta), &mut avisar) {
+                Ok(hecho) => log::info!("montaje: pictures {hecho:?}"),
+                Err(_) if parada.cancelada() => return Err(String::new()),
+                Err(fallo) => return Err(sin_plan(&carpeta, &fallo)),
+            }
             if ia.repasa() && !parada.cancelada() {
                 let revisar = |trabajo: &Path| {
                     montaje::nota_revision(trabajo, &pedido.receta_final(trabajo), horizontal)
@@ -66,16 +72,20 @@ pub(crate) fn planificar(
         }
         Ok(Resultado::Esperando(pedido)) => Err(tf("montaje.planWaiting", &[&pedido.display()])),
         Err(_) if parada.cancelada() => Err(String::new()),
-        Err(fallo) => {
-            log::warn!("montaje: no plan: {fallo}");
-            if let plan::Fallo::Cuota(renovacion) = &fallo
-                && let Err(error) = estado::esperar_cuota(&carpeta, *renovacion, Map::new())
-            {
-                log::warn!("montaje: when the quota renews was not kept: {error}");
-            }
-            Err(fallo.to_string())
-        }
+        Err(fallo) => Err(sin_plan(&carpeta, &fallo)),
     }
+}
+
+/// A failure to plan the job in `carpeta`, in a sentence; when it is a
+/// spent quota, the job also says when it renews.
+fn sin_plan(carpeta: &Path, fallo: &plan::Fallo) -> String {
+    log::warn!("montaje: no plan: {fallo}");
+    if let plan::Fallo::Cuota(renovacion) = fallo
+        && let Err(error) = estado::esperar_cuota(carpeta, *renovacion, Map::new())
+    {
+        log::warn!("montaje: when the quota renews was not kept: {error}");
+    }
+    fallo.to_string()
 }
 
 /// The montage `encargo`'s plan back to the planner once with what the
@@ -100,6 +110,7 @@ pub(crate) fn corregir(
             cuota: datos.carpeta_cache(),
             parada: parada.bandera(),
         },
+        imagenes_aparte: false,
     };
     let revisar = |trabajo: &Path| encargo.nota(trabajo);
     plan::repasar(&pedido, &revisar, |_| {}).map_err(|fallo| fallo.to_string())

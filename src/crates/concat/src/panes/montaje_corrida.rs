@@ -3,7 +3,7 @@
 
 //! One montage run, on a worker: the material listed and analysed
 //! ([`montaje_analisis`]), described ([`montaje_descripcion`]), the plan
-//! asked for ([`montaje_plan`]) and laid out by the `montaje` crate as the
+//! asked for ([`montaje_plan`]), looked at ([`montaje_mirada`]) and laid out by the `montaje` crate as the
 //! timelines to graft into the project.
 
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use montaje::llavero::{self, LlaveroSistema};
 use montaje::{Datos, Encargo, Pedido};
 
 use crate::i18n::tf;
-use crate::panes::{montaje_analisis, montaje_descripcion, montaje_plan};
+use crate::panes::{montaje_analisis, montaje_descripcion, montaje_mirada, montaje_plan};
 
 /// Everything a run needs from the app, taken on the UI thread.
 pub(crate) struct Corrida {
@@ -68,8 +68,13 @@ impl Corrida {
             .and_then(|f| montaje::Formato::de(f))
             .is_some_and(|f| f.horizontal());
         let trabajo =
-            montaje_plan::planificar(&self.datos, claves, pedido, &self.ia, &self.parada, horizontal, avisar)?;
-        Ok(self.encargo(pedido, trabajo))
+            montaje_plan::planificar(&self.datos, claves.clone(), pedido, &self.ia, &self.parada, horizontal, avisar)?;
+        let encargo = self.encargo(pedido, trabajo);
+        if self.ia.repasa() {
+            montaje_mirada::mirar(&self.dirs, &self.datos, claves, &encargo, &self.ia, &self.parada, avisar);
+            self.seguir()?;
+        }
+        Ok(encargo)
     }
 
     /// The material listed, its clips analysed and described.

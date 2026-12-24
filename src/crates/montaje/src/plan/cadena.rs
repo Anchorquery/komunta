@@ -17,9 +17,11 @@ use super::clis::{ClaudeCode, Codex, GeminiCli};
 use super::deepseek::DeepSeek;
 use super::google::Google;
 use super::ollama::Ollama;
+use super::imagenes;
 use super::openai::OpenAi;
 use super::voz::{self, Voz};
 use crate::entrada::Analisis;
+use crate::reparto::Valoracion;
 
 /// Every `ia.modo`, as the error lists them.
 const MODOS: [&str; 9] = ["manual", "claude_code", "codex", "gemini_cli", "anthropic", "openai", "google", "deepseek", "ollama"];
@@ -126,6 +128,37 @@ impl Cadena {
     pub(super) fn voz(&mut self, trabajo: &Path, pedido: &str, analisis: &Analisis) -> Result<Voz, Fallo> {
         let pregunta = Pregunta { trabajo, pedido, hojas: &[], etiqueta: "voz_", que: "una voz válida" };
         self.intentar(&|conector| preguntar(conector, &pregunta, &|respuesta| voz::leer(&respuesta, analisis)))
+    }
+
+    /// Asks each planner in turn how well the pictures there are
+    /// (`disponibles`) go with each of the `cuantos` stretches of the voice.
+    pub(super) fn imagenes(
+        &mut self,
+        trabajo: &Path,
+        pedido: &str,
+        hojas: &[PathBuf],
+        cuantos: usize,
+        disponibles: &HashMap<String, f64>,
+    ) -> Result<(Vec<Valoracion>, Vec<String>), Fallo> {
+        let pregunta =
+            Pregunta { trabajo, pedido, hojas, etiqueta: "imagenes_", que: "una elección de imágenes válida" };
+        self.intentar(&|conector| {
+            preguntar(conector, &pregunta, &|respuesta| imagenes::leer(&respuesta, cuantos, disponibles))
+        })
+    }
+
+    /// Asks each planner in turn to look at the montage in `hojas`, and
+    /// reads its answer with `leer`.
+    pub(super) fn mirada<T>(
+        &mut self,
+        trabajo: &Path,
+        pedido: &str,
+        hojas: &[PathBuf],
+        etiqueta: &str,
+        leer: &dyn Fn(&Value) -> Result<T, Vec<String>>,
+    ) -> Result<T, Fallo> {
+        let pregunta = Pregunta { trabajo, pedido, hojas, etiqueta, que: "una revisión válida" };
+        self.intentar(&|conector| preguntar(conector, &pregunta, &|respuesta| leer(&respuesta)))
     }
 
     /// Asks each planner in turn until one can.

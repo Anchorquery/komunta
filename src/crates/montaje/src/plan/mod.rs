@@ -14,6 +14,8 @@ pub mod cerebro;
 pub mod clis;
 pub mod deepseek;
 pub mod google;
+pub mod imagenes;
+pub mod mirada;
 pub mod ollama;
 pub mod openai;
 pub mod pedido;
@@ -22,6 +24,7 @@ pub mod repaso;
 pub mod validar;
 pub mod voz;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use analisis::Inventario;
@@ -34,9 +37,13 @@ pub use repaso::{Nota, Repaso, repasar};
 
 pub use voz::Voz;
 
-use crate::entrada::Analisis;
-use crate::estado;
 use crate::avance::Avance;
+use crate::entrada::{Analisis, Palabra, Trabajo};
+use crate::estado;
+use crate::linea::construir_linea;
+use crate::receta::Receta;
+use crate::reparto::{self, Medidas};
+use imagenes::Eleccion;
 
 /// A job ready to be planned.
 #[derive(Clone, Debug)]
@@ -49,7 +56,15 @@ pub struct Encargo<'a> {
     pub reglas: &'a str,
     /// The engine's settings and the keys.
     pub entorno: Entorno,
+    /// The pictures are chosen after the plan, by [`ilustrar`]: the plan is
+    /// asked for without them.
+    pub imagenes_aparte: bool,
 }
+
+/// What the plan is told when the pictures are chosen after it.
+const SIN_RECURSOS: &str = "## Los recursos, aparte\nLos recursos se eligen después, con la voz ya montada: devuelve \
+     \"recursos\": [] y no escribas notas sobre ellos. Las tomas sin palabras (\"desde_seg\" y \"dur\"), si la receta \
+     las pide, sí las decides tú.";
 
 /// How the planning ended.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +104,9 @@ pub fn preparar(encargo: &Encargo, mut avisar: impl FnMut(Avance)) -> Result<Res
     let mut pedido = pedido::construir(trabajo, &inventario, &analisis, &hojas, encargo.plantilla, encargo.reglas);
     if let Some(voz) = &voz {
         pedido = format!("{pedido}\n\n{}", voz.seccion());
+    }
+    if encargo.imagenes_aparte && cadena.is_some() {
+        pedido = format!("{pedido}\n\n{SIN_RECURSOS}");
     }
     std::fs::write(ia.join("pedido.md"), &pedido)?;
     let material = Material { analisis: &analisis, inventario: &inventario };
@@ -142,6 +160,92 @@ fn elegir_voz(
             log::warn!("montaje: the voice was not chosen apart, the plan chooses it: {fallo}");
             Ok(None)
         }
+    }
+}
+
+/// How the pictures of a plan were chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ilustrado {
+    /// How many shots cover the voice.
+    pub planos: usize,
+    /// Of how many stretches it was parted into.
+    pub tramos: usize,
+    /// The planner that judged them.
+    pub cerebro: String,
+}
+
+/// Chooses what is seen over the voice of the job's plan, laid out with
+/// `receta`, and keeps it as a new version: the planner says what goes with
+/// what is said ([`imagenes`]) and the program spreads it
+/// ([`crate::reparto`]). None when there is no voice to cover, nothing to
+/// cover it with, or no planner to ask (`ia.modo` manual). When no planner
+/// can, the plan stays without pictures and a note says so.
+pub fn ilustrar(encargo: &Encargo, receta: &Receta, mut avisar: impl FnMut(Avance)) -> Result<Option<Ilustrado>, Fallo> {
+    let Some(mut cadena) = Cadena::crear(&encargo.entorno)? else {
+        return Ok(None);
+    };
+    ilustrar_con(&mut cadena, encargo.trabajo, receta, &mut avisar)
+}
+
+fn ilustrar_con(
+    cadena: &mut Cadena,
+    trabajo: &Path,
+    receta: &Receta,
+    avisar: &mut impl FnMut(Avance),
+) -> Result<Option<Ilustrado>, Fallo> {
+    let mut montado = Trabajo::leer(trabajo).map_err(|e| Fallo::Otro(e.to_string()))?;
+    montado.ritmo = receta.ritmo;
+    let linea = construir_linea(&montado).map_err(|e| Fallo::Otro(e.to_string()))?;
+    let palabras: HashMap<&str, &[Palabra]> = montado
+        .analisis
+        .clips
+        .iter()
+        .filter_map(|c| Some((c.id.as_str(), c.transcripcion.as_ref()?.palabras.as_slice())))
+        .collect();
+    let tramos = reparto::tramos(&montado.plan, &linea, receta, |id| palabras.get(id).copied().unwrap_or_default());
+    let disponibles = imagenes::disponibles(&montado.plan, &montado.analisis);
+    if tramos.is_empty() || disponibles.is_empty() {
+        return Ok(None);
+    }
+    aviso(avisar, 0.7, format!("Eligiendo las imágenes ({})", cadena.nombre()));
+    let inventario = leer_json(&trabajo.join("inventario.json"))?;
+    let analisis = leer_json(&trabajo.join("analisis.json"))?;
+    let hojas = hojas(trabajo)?;
+    let pedido = pedido::de_las_imagenes(trabajo, &inventario, &analisis, &hojas, &tramos, &disponibles);
+    std::fs::write(trabajo.join("ia").join("pedido_imagenes.md"), &pedido)?;
+    let mut plan = leer_json(&trabajo.join("ia").join("plan.json"))?;
+    let (recursos, notas) = match cadena.imagenes(trabajo, &pedido, &hojas, tramos.len(), &disponibles) {
+        Ok((valoraciones, notas)) => {
+            let elegidas = reparto::repartir(&tramos, &valoraciones, Medidas::de(receta));
+            let recursos = imagenes::recursos(&tramos, &valoraciones, &elegidas);
+            Eleccion { tramos: tramos.clone(), valoraciones }.guardar(trabajo)?;
+            (recursos, notas)
+        }
+        Err(cuota @ Fallo::Cuota(_)) => return Err(cuota),
+        Err(fallo) => {
+            log::warn!("montaje: the pictures were not chosen: {fallo}");
+            let nota = "IMPORTANTE: la IA no pudo elegir las imágenes; el vídeo se queda con la persona hablando.";
+            (Vec::new(), vec![nota.to_owned()])
+        }
+    };
+    let planos = recursos.len();
+    plan["recursos"] = Value::Array(recursos);
+    anotar(&mut plan, notas.into_iter());
+    cerebro::escribir_plan(trabajo, &plan)?;
+    let cerebro = cadena.nombre().to_owned();
+    let nota = format!("Imágenes ({cerebro}): {planos} planos");
+    crate::versiones::guardar(trabajo, "imagenes", Some(&nota), &[])?;
+    aviso(avisar, 1.0, nota);
+    Ok(Some(Ilustrado { planos, tramos: tramos.len(), cerebro }))
+}
+
+/// Adds `notas` to the plan's, for the team to read.
+fn anotar(plan: &mut Value, notas: impl Iterator<Item = String>) {
+    if !plan["notas"].is_array() {
+        plan["notas"] = json!([]);
+    }
+    if let Some(todas) = plan["notas"].as_array_mut() {
+        todas.extend(notas.map(Value::String));
     }
 }
 
@@ -217,6 +321,49 @@ mod tests {
         assert_eq!(plan["tomas"], json!([{"clip": "A", "desde": 3, "hasta": 6, "quitar": []}]));
         assert_eq!(plan["notas"], json!(["IMPORTANTE: falta el saludo", "otra"]));
         assert_eq!(Voz::de_plan(&trabajo, &plan), Some(voz), "a second pass keeps it too");
+        let _ = std::fs::remove_dir_all(&trabajo);
+    }
+
+    #[test]
+    fn the_pictures_are_judged_by_the_planner_and_spread_by_the_program() {
+        let trabajo = trabajo("imagenes");
+        let dichas = "Abrimos hoy la huerta. Traed agua y un sombrero. Habrá pan para todos. Os esperamos aquí.";
+        let palabras: Vec<Value> = (dichas.split(' ').enumerate())
+            .map(|(i, txt)| json!({"i": i, "ini": i as f64 * 0.5, "fin": i as f64 * 0.5 + 0.45, "txt": txt}))
+            .collect();
+        let analisis = json!({"clips": [
+            {"id": "voz", "duracion": 9.0, "transcripcion": {"palabras": palabras}},
+            {"id": "agua", "duracion": 5.0}, {"id": "pan", "duracion": 5.0},
+        ]});
+        let videos: Vec<Value> =
+            ["voz", "agua", "pan"].iter().map(|id| json!({"id": id, "ruta": format!("{id}.mp4")})).collect();
+        let escribir = |nombre: &str, valor: &Value| std::fs::write(trabajo.join(nombre), valor.to_string()).unwrap();
+        escribir("analisis.json", &analisis);
+        escribir("inventario.json", &json!({"videos": videos, "imagenes": [], "documentos": [], "audios": []}));
+        let ultima = palabras.len() - 1;
+        let plan = json!({"tomas": [{"clip": "voz", "desde": 0, "hasta": ultima}], "recursos": [], "notas": ["una"]});
+        escribir("ia/plan.json", &plan);
+        let leer = || leer_json(&trabajo.join("ia/plan.json")).unwrap();
+
+        let respuesta = r#"{"tramos": [
+            {"tramo": "T2", "opciones": [{"clip": "agua", "encaje": 3, "motivo": "agua"}]},
+            {"tramo": "T3", "opciones": [{"clip": "agua", "encaje": 3}, {"clip": "pan", "encaje": 3, "motivo": "pan"}]}],
+            "notas": ["falta el sombrero"]}"#;
+        let receta = Receta { recursos: 0.6, ..Receta::default() };
+        let hecho = ilustrar_con(&mut cadena(vec![Ok(respuesta)]), &trabajo, &receta, &mut |_| {}).unwrap().unwrap();
+        assert_eq!((hecho.planos, hecho.tramos), (2, 4), "{hecho:?}");
+        let ilustrado = leer();
+        let clips: Vec<&Value> = ilustrado["recursos"].as_array().unwrap().iter().map(|r| &r["clip"]).collect();
+        assert_eq!(clips, ["agua", "pan"]);
+        assert_eq!(ilustrado["notas"], json!(["una", "falta el sombrero"]));
+        let linea = construir_linea(&Trabajo::leer(&trabajo).unwrap()).unwrap();
+        let (uno, otro) = (&linea.recursos[0], &linea.recursos[1]);
+        assert!((uno.t + uno.dur - otro.t).abs() < 1e-6, "one shot into the next: {uno:?} {otro:?}");
+
+        let caida = vec![Err(Fallo::Otro("sin red".into()))];
+        let hecho = ilustrar_con(&mut cadena(caida), &trabajo, &receta, &mut |_| {}).unwrap().unwrap();
+        assert_eq!(hecho.planos, 0);
+        assert!(leer()["notas"][2].as_str().unwrap().starts_with("IMPORTANTE:"));
         let _ = std::fs::remove_dir_all(&trabajo);
     }
 

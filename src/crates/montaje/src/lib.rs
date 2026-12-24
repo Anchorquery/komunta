@@ -33,6 +33,7 @@ pub mod proveedores;
 pub mod proyecto;
 pub mod python;
 pub mod receta;
+pub mod reparto;
 pub mod revision;
 pub mod sondeo;
 pub mod versiones;

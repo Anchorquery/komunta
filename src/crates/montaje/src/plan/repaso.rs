@@ -67,11 +67,21 @@ pub fn repasar(
     if let Some(voz) = &voz {
         base = format!("{base}\n\n{}", voz.seccion());
     }
+    // Over the same voice the pictures spread over it still fit.
+    let imagenes = (encargo.imagenes_aparte && voz.is_some())
+        .then(|| serde_json::from_str::<Value>(&previo).ok().map(|plan| plan["recursos"].clone()))
+        .flatten();
+    if imagenes.is_some() {
+        base = format!("{base}\n\n{IMAGENES_FIJAS}");
+    }
     let pregunta = pedido_repaso(&base, &previo, &antes.mensaje);
     let material = Material { analisis: &analisis, inventario: &inventario };
     if let Err(fallo) = cadena.plan_como(trabajo, &pregunta, &hojas, material, voz.as_ref(), "repaso_") {
         std::fs::write(&ruta_plan, &previo)?;
         return Err(fallo);
+    }
+    if let Some(imagenes) = imagenes {
+        conservar(trabajo, imagenes)?;
     }
     let despues = revisar(trabajo).map_or(f64::INFINITY, |n| n.puntos);
     let cerebro = cadena.nombre().to_owned();
@@ -87,6 +97,18 @@ pub fn repasar(
     Ok(Some(Repaso { antes: antes.puntos, despues, mejor, cerebro }))
 }
 
+/// What the second pass is told of pictures that are not its to change.
+const IMAGENES_FIJAS: &str = "## Los recursos, ya elegidos\nLos \"recursos\" del plan actual ya están repartidos \
+     sobre la voz y se conservan como están: devuélvelos igual y corrige lo demás.";
+
+/// Puts the pictures the plan had back in the job's new plan.
+fn conservar(trabajo: &Path, imagenes: Value) -> Result<(), Fallo> {
+    let mut plan = leer_json(&trabajo.join("ia").join("plan.json"))?;
+    plan["recursos"] = imagenes;
+    super::cerebro::escribir_plan(trabajo, &plan)?;
+    Ok(())
+}
+
 /// The prompt, the plan as it stands and what to fix in it.
 fn pedido_repaso(pedido: &str, plan: &str, mensaje: &str) -> String {
     let plan = serde_json::from_str::<Value>(plan)
@@ -99,6 +121,17 @@ fn pedido_repaso(pedido: &str, plan: &str, mensaje: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pictures_spread_before_are_put_back() {
+        let trabajo = std::env::temp_dir().join(format!("montaje-repaso-{}", std::process::id()));
+        std::fs::create_dir_all(trabajo.join("ia")).unwrap();
+        std::fs::write(trabajo.join("ia/plan.json"), r#"{"tomas": [1], "recursos": []}"#).unwrap();
+        conservar(&trabajo, serde_json::json!([{"clip": "plaza"}])).unwrap();
+        let plan = leer_json(&trabajo.join("ia/plan.json")).unwrap();
+        assert_eq!(plan, serde_json::json!({"tomas": [1], "recursos": [{"clip": "plaza"}]}));
+        let _ = std::fs::remove_dir_all(&trabajo);
+    }
 
     #[test]
     fn the_second_request_carries_the_plan_and_what_to_fix() {

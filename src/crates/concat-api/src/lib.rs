@@ -576,9 +576,28 @@ impl Api {
         self.adopt(info)
     }
 
+    /// [`Api::open`] without a word in the recents list: a draft the app
+    /// makes to look at, which nobody asked to open.
+    pub fn open_draft(&mut self, path: &str) -> Result<EditorView, ApiError> {
+        if let Some(session) = self.sessions.get(&key_of(path)) {
+            return Ok(session.view());
+        }
+        let info = projects::open(path).map_err(ApiError::failed)?;
+        self.hold(&info)
+    }
+
     /// Opens a session on a project the host just described and puts it at
     /// the front of the recents list.
     fn adopt(&mut self, info: ProjectInfo) -> Result<EditorView, ApiError> {
+        let view = self.hold(&info)?;
+        // Recents are a convenience for the launch screen; a machine whose
+        // config folder cannot be written still edits.
+        let _ = projects::remember(&self.dirs.config, &info);
+        Ok(view)
+    }
+
+    /// Opens a session on a project the host just described.
+    fn hold(&mut self, info: &ProjectInfo) -> Result<EditorView, ApiError> {
         if let Err(refusal) = self.open.claim(&info.path, Holder::Api) {
             // A window holding it is the case an agent meets: say how to
             // go through that window instead of around it.
@@ -594,16 +613,13 @@ impl Api {
                 format!("{} is {refusal}{how}", info.path),
             ));
         }
-        let session = match Session::open_info(&info) {
+        let session = match Session::open_info(info) {
             Ok(session) => session,
             Err(error) => {
                 self.open.release(&info.path);
                 return Err(ApiError::failed(error));
             }
         };
-        // Recents are a convenience for the launch screen; a machine whose
-        // config folder cannot be written still edits.
-        let _ = projects::remember(&self.dirs.config, &info);
         let view = session.view();
         self.sessions.insert(key_of(&info.path), session);
         Ok(view)
