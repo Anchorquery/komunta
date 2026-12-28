@@ -1543,7 +1543,11 @@ fn recovered(losses: u32, hdr: bool) -> Result<WgpuCompositor, String> {
 /// A compositor for the frames drawn without a window: the API's and the
 /// command line's previews. Made once and kept, since making a device is
 /// far slower than drawing one small frame on it.
-fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String> {
+///
+/// Komunta: a frame its device died under is black, so it is drawn again on
+/// a fresh device, and is an error when that one dies too - never handed
+/// back as the picture. A montage was reviewed on such black frames.
+fn headless<T>(mut draw: impl FnMut(&mut WgpuCompositor) -> T) -> Result<T, String> {
     static HEADLESS: std::sync::OnceLock<Option<std::sync::Mutex<WgpuCompositor>>> =
         std::sync::OnceLock::new();
     // A machine with nothing to draw on stays so for the process; why is
@@ -1568,15 +1572,22 @@ fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String>
         .as_ref()
         .ok_or_else(|| NO_RENDERER.to_owned())?;
     let mut gpu = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    // A device that died under an earlier preview is not kept: every
-    // preview after it would be black.
-    if gpu.lost()
-        && let Some(fresh) = WgpuCompositor::new()
-    {
-        log::warn!("previews: the GPU device was lost; drawing on a fresh one");
-        *gpu = fresh;
+    for _ in 0..2 {
+        // A device that died under an earlier frame is not kept: every
+        // frame after it would be black.
+        if gpu.lost() {
+            let Some(fresh) = WgpuCompositor::new() else {
+                break;
+            };
+            log::warn!("previews: the GPU device was lost; drawing on a fresh one");
+            *gpu = fresh;
+        }
+        let drawn = draw(&mut gpu);
+        if !gpu.lost() {
+            return Ok(drawn);
+        }
     }
-    Ok(draw(&mut gpu))
+    Err("the GPU device was lost while drawing the frame".to_owned())
 }
 
 /// Composites every frame of the timeline into a soundless video file.

@@ -14,6 +14,8 @@ use whisper_rs::{
     WhisperVadContextParams, WhisperVadParams,
 };
 
+use concat_speech::processing::Room;
+
 use crate::idioma::{self, Reparto};
 use crate::recorte::{self, Mapa};
 use crate::tokens::{self, TokenOido};
@@ -49,6 +51,16 @@ pub enum Error {
     /// whisper failed mid-run.
     #[error("whisper failed: {0}")]
     Whisper(#[from] whisper_rs::WhisperError),
+    /// The memory a model needs is not free, here or on the graphics card.
+    #[error("not enough free memory: {necesaria} bytes needed, {libre} free")]
+    Memoria {
+        /// Whether it is the graphics card's that is short.
+        grafica: bool,
+        /// What the model needs.
+        necesaria: u64,
+        /// What there is.
+        libre: u64,
+    },
     /// The flag given to [`Oido::parar_con`] was raised.
     #[error("stopped")]
     Parado,
@@ -78,7 +90,8 @@ pub struct Modelos {
     pub prompt_euskera: Option<String>,
 }
 
-/// whisper, with its models loaded as they are first needed and kept.
+/// whisper, with its models loaded as they are first needed, and kept while
+/// there is room for them.
 pub struct Oido {
     modelos: Modelos,
     dispositivo: concat_speech::processing::Selection,
@@ -141,8 +154,9 @@ impl Oido {
             .iter()
             .filter_map(|path| std::fs::metadata(path).ok())
             .map(|meta| meta.len())
-            .sum();
-        let required = concat_speech::processing::estimated_memory(bytes, paths.len());
+            .max()
+            .unwrap_or(0);
+        let required = concat_speech::processing::estimated_memory(bytes);
         let dispositivo = concat_speech::transcribe::hardware()
             .and_then(|hardware| {
                 hardware.select(concat_speech::processing::Preference::Auto, required)
@@ -208,10 +222,61 @@ impl Oido {
             _ if habla.is_empty() => {
                 Pasada::muda(idioma.cloned().unwrap_or_else(Idioma::castellano))
             }
-            Some(idioma) => self.en_idioma(&habla, idioma)?,
-            None => self.adivinando(&habla)?,
+            _ => match self.oir(&habla, idioma) {
+                // The card filled up under it, most likely: another program
+                // may take its memory at any moment. The clip is heard again
+                // on the processor, and so is the rest of the run.
+                Err(error) if error.de_la_grafica() && self.bajar_a_cpu(&error) => {
+                    self.oir(&habla, idioma)?
+                }
+                oida => oida?,
+            },
         };
         Ok(pasada.transcripcion(&mapa))
+    }
+
+    fn oir(&mut self, habla: &[f32], idioma: Option<&Idioma>) -> Result<Pasada, Error> {
+        match idioma {
+            Some(idioma) => self.en_idioma(habla, idioma),
+            None => self.adivinando(habla),
+        }
+    }
+
+    /// Goes on with the processor, letting go of what the card holds;
+    /// false when it already was there or the card was asked for by name.
+    fn bajar_a_cpu(&mut self, motivo: &dyn std::fmt::Display) -> bool {
+        let Some(cpu) = self.dispositivo.fallback() else {
+            return false;
+        };
+        log::warn!("analisis: {motivo}; going on with {}", cpu.name);
+        self.cargados.clear();
+        self.dispositivo = cpu;
+        true
+    }
+
+    /// Makes room for a model of `pesos` bytes: the ones already loaded go
+    /// if they do not all fit, then the graphics card, and then it fails.
+    fn hacer_sitio(&mut self, pesos: u64) -> Result<(), Error> {
+        loop {
+            let hardware = concat_speech::transcribe::hardware().map_err(Error::Cpu)?;
+            match hardware.room(&self.dispositivo, pesos, !self.cargados.is_empty()) {
+                Room::Load => return Ok(()),
+                Room::Unload => {
+                    log::info!("analisis: the models do not fit together; one at a time");
+                    self.cargados.clear();
+                }
+                Room::Fallback => {
+                    self.bajar_a_cpu(&"the graphics card is too full");
+                }
+                Room::Short { needed, free } => {
+                    return Err(Error::Memoria {
+                        grafica: self.dispositivo.use_gpu,
+                        necesaria: needed,
+                        libre: free,
+                    });
+                }
+            }
+        }
     }
 
     /// Hears `habla` in a language known to be right, by that language's
@@ -256,9 +321,14 @@ impl Oido {
                 self.modelos.prompt_castellano.clone(),
             )
         };
+        let grafica = self.dispositivo.use_gpu;
         let contexto = self.contexto(&ruta)?;
         Ok(Oyente {
-            estado: contexto.create_state()?,
+            // A model that loaded and cannot start has run out of memory for
+            // its buffers: whisper has no other reason to refuse.
+            estado: contexto
+                .create_state()
+                .map_err(|_| sin_memoria(&ruta, grafica))?,
             prompt,
             fin: contexto.token_eot(),
         })
@@ -299,6 +369,7 @@ impl Oido {
 
     fn contexto(&mut self, ruta: &Path) -> Result<&WhisperContext, Error> {
         if !self.cargados.contains_key(ruta) {
+            self.hacer_sitio(tamano(ruta))?;
             let mut parametros = WhisperContextParameters::default();
             // On the graphics card when ggml has one (a Vulkan module beside
             // the CPU ones); whisper-rs leaves it off unless built for one.
@@ -309,10 +380,18 @@ impl Oido {
                     ..DtwParameters::default()
                 });
             }
+            let grafica = self.dispositivo.use_gpu;
             let contexto = WhisperContext::new_with_params(ruta, parametros).map_err(|error| {
-                Error::Modelo {
-                    ruta: ruta.to_owned(),
-                    motivo: error.to_string(),
+                // whisper does not say why: short of memory if it is short
+                // now, and a file it cannot read otherwise.
+                match sin_memoria(ruta, grafica) {
+                    falta @ Error::Memoria {
+                        necesaria, libre, ..
+                    } if libre < necesaria => falta,
+                    _ => Error::Modelo {
+                        ruta: ruta.to_owned(),
+                        motivo: error.to_string(),
+                    },
                 }
             })?;
             log::info!(
@@ -323,6 +402,32 @@ impl Oido {
             self.cargados.insert(ruta.to_owned(), contexto);
         }
         Ok(&self.cargados[ruta])
+    }
+}
+
+impl Error {
+    /// Whether trying again without the graphics card can mend it.
+    fn de_la_grafica(&self) -> bool {
+        matches!(
+            self,
+            Self::Memoria { grafica: true, .. } | Self::Modelo { .. } | Self::Whisper(_)
+        )
+    }
+}
+
+fn tamano(ruta: &Path) -> u64 {
+    std::fs::metadata(ruta).map_or(0, |meta| meta.len())
+}
+
+/// The error of a model that found no memory for its buffers.
+fn sin_memoria(ruta: &Path, grafica: bool) -> Error {
+    Error::Memoria {
+        grafica,
+        necesaria: concat_speech::processing::estimated_memory(tamano(ruta)),
+        libre: concat_speech::transcribe::hardware()
+            .ok()
+            .and_then(|hardware| hardware.free(grafica))
+            .unwrap_or(0),
     }
 }
 

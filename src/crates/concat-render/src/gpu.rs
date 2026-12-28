@@ -790,6 +790,26 @@ pub struct WgpuCompositor {
     uncaught: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
+/// The wgpu instance a device is opened from: on `backends`, for the
+/// machine's GPU or, with `software`, for its software rasteriser.
+///
+/// Komunta: on Windows the software one compiles its shaders unoptimised.
+/// Windows 10's WARP (10.0.19041) removes the device at the first picture
+/// drawn with an optimised one, so everything after it was black: the
+/// monitor, the exports, and the frames a montage is reviewed on - and the
+/// window, which shares WARP's one device, closed. `InstanceFlags::DEBUG`
+/// is wgpu's only switch for it; it asks for no debug layer.
+pub fn instance(backends: wgpu::Backends, software: bool) -> wgpu::Instance {
+    let mut descriptor = wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    if software && cfg!(windows) {
+        descriptor.flags |= wgpu::InstanceFlags::DEBUG;
+    }
+    wgpu::Instance::new(descriptor)
+}
+
 impl WgpuCompositor {
     /// Builds a compositor on a device of its own, or `None` when the
     /// machine has nothing usable.
@@ -847,16 +867,13 @@ impl WgpuCompositor {
     /// software - or software alone - or `None` when none of them opens a
     /// device.
     fn on_backends(backends: wgpu::Backends, software_only: bool) -> Option<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
         let choices: &[bool] = if software_only {
             &[true]
         } else {
             &[false, true]
         };
         choices.iter().copied().find_map(|software| {
+            let instance = instance(backends, software);
             let adapter =
                 match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1427,6 +1444,16 @@ impl WgpuCompositor {
                 timeout: Some(DEVICE_WAIT),
             })
             .map(drop)
+            .inspect_err(|_| self.abandon())
+    }
+
+    /// Keeps a device that did not answer from ever being let go. wgpu waits
+    /// for a queue to go idle when the last handle on it is dropped, with no
+    /// limit, so letting go of a hung one to go on with a fresh device hung
+    /// the export or the montage right there: the one wait [`DEVICE_WAIT`]
+    /// did not bound. What it holds goes when the app closes.
+    fn abandon(&self) {
+        std::mem::forget((self.device.clone(), self.queue.clone()));
     }
 
     /// What a pooled texture costs a pixel, in the working format.
@@ -1839,6 +1866,7 @@ impl WgpuCompositor {
         match waited {
             Ok(_) => Ok(()),
             Err(error) => {
+                self.abandon();
                 self.dead = true;
                 Err(format!(
                     "the pass did not finish within {timeout:?}: {error}"

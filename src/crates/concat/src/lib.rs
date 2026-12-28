@@ -304,7 +304,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     let mut studio = Studio::new(host);
     studio.set_phone(phone);
     if safe {
-        studio.notify(&i18n::t("start.safeMode"), false);
+        let key = if studio.prefs.software_gpu {
+            "start.safeMode"
+        } else {
+            "start.safeOnce"
+        };
+        studio.notify(&i18n::t(key), false);
     }
     studio.reload_packages(false);
     studio.watch_packages();
@@ -2619,10 +2624,14 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
 
     // A launch that has run this long was not killed by its start; the
     // mark goes, so the next one is not started safe for nothing.
+    // One on the GPU also answers for a death before it.
     let started = startup_mark.as_ref().map(|mark| mark.path().to_owned());
     slint::Timer::single_shot(SAFE_AFTER, move || {
         if let Some(path) = started {
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(&path);
+            if !safe {
+                let _ = std::fs::remove_file(path.with_file_name(DIED));
+            }
         }
     });
 
@@ -2631,6 +2640,7 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
         Shell::with(|_, app| platform::apply_ui_scale(app.window()));
     });
 
+    let opened_at = std::time::Instant::now();
     let result = app.run();
     drop(reader_sweep);
     log::info!("close: event loop exited (ok={})", result.is_ok());
@@ -2640,6 +2650,26 @@ fn start(project: Option<std::path::PathBuf>, smoke: bool) -> Result<(), slint::
     // anything else can end the process, and the exit says it failed.
     if let Err(error) = &result {
         log::error!("close: the window could not run: {error}");
+        // Running this long, it is not a start that failed but a window
+        // that died in use: its graphics device lost, to a driver restart
+        // or to another program taking all the memory. It used to vanish
+        // without a word, and with whatever had not been saved.
+        if opened_at.elapsed() >= SAFE_AFTER {
+            let saved = match shell.studio.try_borrow_mut() {
+                Ok(mut studio) => studio.save_without_window(),
+                Err(_) => Err("the project was busy".to_owned()),
+            };
+            if let Err(error) = &saved {
+                log::error!("close: the project could not be saved: {error}");
+            }
+            // What is left of the window covers the question otherwise, and
+            // looks like an app that hung.
+            if let Err(error) = app.hide() {
+                log::warn!("close: the window could not be hidden: {error}");
+            }
+            platform::offer_reopen(saved);
+            leave(1);
+        }
         // The mark stays: the next launch starts safe.
         std::mem::forget(startup_mark);
         leave(1);
@@ -2658,11 +2688,14 @@ const SAFE_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
 /// Every recent release met a Windows driver that closed the app in its
 /// first seconds - a new one each time (#339, #378, #389, #242) - and a
 /// launch check on a CI machine meets none of them. A launch that dies
-/// before [`SAFE_AFTER`] leaves its mark; the next one finds it, draws on
-/// WARP or lavapipe instead of the GPU, and keeps doing so - a driver that
-/// killed one launch kills the next, and starting on the GPU every other
-/// time would crash every other time. Slower, and it opens. Settings >
-/// General's GPU switch goes back. Only on Windows and Linux, which have a
+/// before [`SAFE_AFTER`] leaves its mark; the next one finds it and draws on
+/// WARP or lavapipe instead of the GPU. Slower, and it opens.
+///
+/// Komunta: that one launch only. The one after it tries the GPU again, and
+/// it is a second death there, with no good start between, that turns the
+/// GPU off for good, as a driver that kills every launch does. One death
+/// may be the machine's going off or the app being ended by hand, and it
+/// left a good card unused from then on. Settings > General's GPU switch goes back. Only on Windows and Linux, which have a
 /// software rasteriser to draw on; a Mac has none, and a phone's backend
 /// picks its own way to draw.
 fn safe_start() -> (Option<concat_host::jobs::Tripwire>, bool) {
@@ -2675,17 +2708,37 @@ fn safe_start() -> (Option<concat_host::jobs::Tripwire>, bool) {
     let mark = dirs.data.join("startup");
     let mut preferences = prefs::Preferences::load(&dirs);
     let safe = concat_host::jobs::Tripwire::tripped(&mark) && !preferences.software_gpu;
-    if safe {
-        log::warn!("start: the last launch closed while starting; drawing in software from now on");
+    if safe && died_again(&mark) {
+        log::warn!("start: two launches closed while starting; drawing in software from now on");
         preferences.software_gpu = true;
         preferences.save(&dirs);
+    } else if safe {
+        log::warn!("start: the last launch closed while starting; drawing in software this once");
     }
-    if preferences.software_gpu && std::env::var_os("CONCAT_GPU").is_none() {
+    if (safe || preferences.software_gpu) && std::env::var_os("CONCAT_GPU").is_none() {
         // SAFETY: the process is single-threaded here, as for the scale
         // above: nothing reads the environment concurrently.
         unsafe { std::env::set_var("CONCAT_GPU", "software") };
     }
     (Some(concat_host::jobs::Tripwire::arm(&mark)), safe)
+}
+
+/// The file beside the starting mark that says a launch died starting and
+/// none has started well on the GPU since.
+const DIED: &str = "died";
+
+/// Notes in the folder `mark` that a launch died starting. True when one
+/// had already, and the note then goes: it has been answered.
+fn died_again(mark: &std::path::Path) -> bool {
+    let note = mark.join(DIED);
+    if note.exists() {
+        let _ = std::fs::remove_file(note);
+        return true;
+    }
+    if let Err(error) = std::fs::write(&note, "") {
+        log::warn!("start: could not note the launch that died: {error}");
+    }
+    false
 }
 
 /// Ends the process with `code`, the log flushed first, and the threads
@@ -2788,6 +2841,16 @@ mod tests {
     /// The gate is what is under test, not a Slint handler: there is no
     /// window, no event loop and no `Studio` here, only the real session and
     /// the real filesystem.
+    #[test]
+    fn it_takes_two_deaths_at_the_start_to_turn_the_gpu_off() {
+        let mark = std::env::temp_dir().join(format!("komunta-died-{}", std::process::id()));
+        std::fs::create_dir_all(&mark).expect("a folder");
+        assert!(!super::died_again(&mark), "one is no pattern");
+        assert!(super::died_again(&mark), "two are");
+        assert!(!super::died_again(&mark), "and the count starts over");
+        let _ = std::fs::remove_dir_all(mark);
+    }
+
     #[test]
     fn a_failed_save_keeps_the_real_session_and_its_edit() {
         let scratch = Scratch::new("session");

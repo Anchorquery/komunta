@@ -77,6 +77,15 @@ slower everywhere else (#388). One change, marked `Concat:` in `build.rs`:
   the CPU modules hold; the shipped build's LTO drops that unused code, but
   a build without LTO (the `quick` profile) failed to link. MSVC imports
   only what is still referred to, so the shipped binary does not change.
+- Komunta: running out of memory is an error and not a crash, marked
+  `Komunta:` in `whisper.cpp/ggml/src/ggml-backend.cpp` and
+  `whisper.cpp/src/whisper.cpp`. ggml's scheduler ignored a graph it could
+  not reserve and wrote through a null buffer; the model and VAD loaders
+  ignored a buffer they did not get; and the way out of a failed load freed
+  a batch that was never set and, in `whisper_full_with_state`, a state
+  that belongs to the caller. Each took the app down with another program
+  filling the graphics card. They now fail, and `escucha.rs` and
+  `transcribe.rs` go on on the processor or say what is missing.
 
 And the copy is smaller than the published crate: ggml's GPU backends that
 no build compiles (CANN, CUDA, Hexagon, HIP, MUSA, OpenCL, RPC, SYCL,

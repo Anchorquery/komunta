@@ -26,9 +26,11 @@ use std::sync::{Arc, Mutex};
 use concat_host::{AppDirs, SingleFlight};
 use concat_media::{AudioDecoder, AudioOptions, SampleFormat};
 use serde::{Deserialize, Serialize};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
-use crate::processing::{Hardware, Preference, estimated_memory};
+use crate::processing::{Hardware, Preference, Room, Selection, estimated_memory};
 use crate::{DownloadProgress, JobStage};
 
 /// One downloadable Whisper model. Sizes are approximate, for progress bars
@@ -264,12 +266,13 @@ pub fn gpu_backend() -> Option<String> {
         .or_else(|| device(sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU))
 }
 
-/// Available hardware, including the memory used for the UI's recommendation.
+/// Available hardware, with the memory free on it at this moment.
 pub fn hardware() -> Result<Hardware, String> {
     use whisper_rs::whisper_rs_sys as sys;
     let cpu = cpu_backend()?;
     let gpu = gpu_backend();
-    let mut total = 0usize;
+    let machine = concat_host::memory::free();
+    let mut card = None;
     if gpu.is_some() {
         // SAFETY: registered devices belong to ggml for the process lifetime;
         // memory() writes to the two valid size_t pointers supplied here.
@@ -283,27 +286,34 @@ pub fn hardware() -> Result<Hardware, String> {
                 );
             }
             if !dev.is_null() {
-                let mut free = 0usize;
+                let (mut free, mut total) = (0usize, 0usize);
                 sys::ggml_backend_dev_memory(dev, &mut free, &mut total);
+                // The Vulkan backend subtracts what is used from a budget
+                // that can have shrunk below it: a wrapped number is none.
+                let free = if free > total { 0 } else { free as u64 };
+                card = (total > 0).then_some(free);
             }
         }
     }
     Ok(Hardware {
         cpu,
         gpu,
-        gpu_memory: (total > 0).then_some(total as u64),
+        // What the card takes, the system has to commit as well.
+        gpu_memory: card.map(|free| machine.map_or(free, |machine| free.min(machine.commit))),
+        cpu_memory: machine.map(|machine| machine.physical),
     })
 }
 
-/// Estimate the memory for distinct models, including their working buffers.
+/// Estimate the memory a run with these models needs, working buffers
+/// included: the largest one's, since the others are let go when they do
+/// not fit beside it.
 pub fn estimated_model_memory(ids: &[&str]) -> u64 {
-    let ids: std::collections::BTreeSet<_> = ids.iter().copied().collect();
-    let weights = ids
-        .iter()
-        .filter_map(|id| known(id))
-        .map(|model| model.approx_bytes)
-        .sum();
-    estimated_memory(weights, ids.len())
+    estimated_memory(ids.iter().map(|id| weights(id)).max().unwrap_or(0))
+}
+
+/// The size of a known model's file.
+fn weights(id: &str) -> u64 {
+    known(id).map_or(0, |model| model.approx_bytes)
 }
 
 /// The first device of `kind` ggml has registered, by its description.
@@ -433,6 +443,107 @@ struct LoadedModel {
     id: String,
     use_gpu: bool,
     context: WhisperContext,
+}
+
+/// The model `request` asks for, loaded where there is room for it, and a
+/// state to run it with. A GPU that turns out too full hands the run to the
+/// CPU, unless it was asked for by name.
+fn ready(
+    loaded: &mut Option<LoadedModel>,
+    request: &TranscribeRequest,
+    path: &std::path::Path,
+    progress: &mut impl FnMut(JobStage),
+) -> Result<WhisperState, String> {
+    let preference = Preference::from_id(&request.device);
+    let required = estimated_model_memory(&[&request.model_id]);
+    let here = hardware()?;
+    // The model at hand is kept where it is: the memory it holds is not
+    // free, and counting it as missing would load it again elsewhere.
+    let keep = loaded.as_ref().is_some_and(|model| {
+        model.id == request.model_id
+            && match preference {
+                Preference::Auto => model.use_gpu || !here.gpu_fits(required),
+                Preference::Cpu => !model.use_gpu,
+                Preference::Gpu => model.use_gpu,
+            }
+    });
+    let mut device = if keep && loaded.as_ref().is_some_and(|model| model.use_gpu) {
+        Selection {
+            name: here.gpu.clone().unwrap_or_default(),
+            use_gpu: true,
+            cpu_fallback: (preference == Preference::Auto).then(|| here.cpu.clone()),
+        }
+    } else {
+        here.select(preference, required)?
+    };
+    if !keep {
+        // One model at a time is all this keeps, so the old one goes before
+        // the choice is made: its memory may be what the new one needs.
+        *loaded = None;
+        device = hardware()?.select(preference, required)?;
+    }
+    loop {
+        let run = start(loaded, request, path, &device, progress);
+        match (run, device.fallback()) {
+            (Err(error), Some(cpu)) => {
+                log::warn!("whisper: {error}; going on with {}", cpu.name);
+                *loaded = None;
+                device = cpu;
+            }
+            (run, _) => return run,
+        }
+    }
+}
+
+/// Loads the model on `device`, if it is not there already, and starts a
+/// state on it.
+fn start(
+    loaded: &mut Option<LoadedModel>,
+    request: &TranscribeRequest,
+    path: &std::path::Path,
+    device: &Selection,
+    progress: &mut impl FnMut(JobStage),
+) -> Result<WhisperState, String> {
+    if loaded.is_none() {
+        progress(JobStage::Loading);
+        cpu_backend()?;
+        if let Room::Short { needed, free } =
+            hardware()?.room(device, weights(&request.model_id), false)
+        {
+            return Err(short_of_memory(needed, free));
+        }
+        // A dynamically loaded Vulkan backend does not enable whisper-rs's
+        // compile-time `_gpu` feature. Its default would silently keep the
+        // encoder on the CPU even though ggml has registered a GPU.
+        let context_params = WhisperContextParameters {
+            use_gpu: device.use_gpu,
+            ..WhisperContextParameters::default()
+        };
+        log::info!("whisper: loading {} with {}", request.model_id, device.name);
+        let context = WhisperContext::new_with_params(path, context_params)
+            .map_err(|error| format!("could not load the model: {error}"))?;
+        *loaded = Some(LoadedModel {
+            id: request.model_id.clone(),
+            use_gpu: device.use_gpu,
+            context,
+        });
+    }
+    loaded
+        .as_ref()
+        .expect("model loaded above")
+        .context
+        .create_state()
+        .map_err(|error| format!("could not start whisper: {error}"))
+}
+
+/// What a run short of memory is told.
+fn short_of_memory(needed: u64, free: u64) -> String {
+    let gib = |bytes: u64| bytes as f64 / 1_073_741_824.0;
+    format!(
+        "not enough free memory: about {:.1} GB needed, {:.1} GB free - close other programs or choose a smaller model",
+        gib(needed),
+        gib(free)
+    )
 }
 
 /// The transcriber: the one transcription and the one model download that
@@ -602,41 +713,11 @@ impl Transcriber {
             .model
             .lock()
             .map_err(|_| "transcriber state poisoned".to_owned())?;
-        let selected = hardware()?.select(
-            Preference::from_id(&request.device),
-            estimated_model_memory(&[&request.model_id]),
-        )?;
-        if loaded
+        let mut state = ready(&mut loaded, request, &model_path, &mut progress)?;
+        let context = &loaded
             .as_ref()
-            .is_none_or(|model| model.id != request.model_id || model.use_gpu != selected.use_gpu)
-        {
-            // Load before overwriting: a failed load keeps the old model.
-            progress(JobStage::Loading);
-            cpu_backend()?;
-            // A dynamically loaded Vulkan backend does not enable whisper-rs's
-            // compile-time `_gpu` feature. Its default would silently keep the
-            // encoder on the CPU even though ggml has registered a GPU.
-            let context_params = WhisperContextParameters {
-                use_gpu: selected.use_gpu,
-                ..WhisperContextParameters::default()
-            };
-            log::info!(
-                "whisper: loading {} with {}",
-                request.model_id,
-                selected.name
-            );
-            let context = WhisperContext::new_with_params(&model_path, context_params)
-                .map_err(|error| format!("could not load the model: {error}"))?;
-            *loaded = Some(LoadedModel {
-                id: request.model_id.clone(),
-                use_gpu: selected.use_gpu,
-                context,
-            });
-        }
-        let context = &loaded.as_ref().expect("model loaded above").context;
-        let mut state = context
-            .create_state()
-            .map_err(|error| format!("could not start whisper: {error}"))?;
+            .expect("a ready state has its model")
+            .context;
 
         // Two hardware threads are left to the rest of the app: playback,
         // the window and the decoders. On every one of a four-core

@@ -443,16 +443,21 @@ impl AsistentePane {
         self.al_dia(studio);
     }
 
-    /// Shows the chat in the inspector's seat - or the library's - or
-    /// gives the seat back to what it showed.
+    /// Shows the chat in the inspector's seat - or the library's, or the
+    /// monitor's in a narrow window, which has neither - or gives the seat back to what it showed.
     fn alternar(&mut self, studio: &mut Studio) {
         if studio.dock.contains(PaneKind::Asistente) {
             let vuelta = self.sustituido.take().unwrap_or(PaneKind::Inspector);
             studio.dock.replace(PaneKind::Asistente, vuelta);
         } else {
-            self.sustituido = [PaneKind::Inspector, PaneKind::Media, PaneKind::Keyframes]
-                .into_iter()
-                .find(|&kind| studio.dock.replace(kind, PaneKind::Asistente));
+            self.sustituido = [
+                PaneKind::Inspector,
+                PaneKind::Media,
+                PaneKind::Keyframes,
+                PaneKind::Preview,
+            ]
+            .into_iter()
+            .find(|&kind| studio.dock.replace(kind, PaneKind::Asistente));
         }
         studio.remember_dock();
     }

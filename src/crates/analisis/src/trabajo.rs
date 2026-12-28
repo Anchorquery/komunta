@@ -200,6 +200,26 @@ mod analizar {
             /// What happened.
             error: std::io::Error,
         },
+        /// whisper found no memory to work with. The run stops: every clip
+        /// after it would be left unheard, and the montage made without
+        /// their voices. What was analysed stays.
+        #[error("not enough free memory: {necesaria} bytes needed, {libre} free")]
+        Memoria {
+            /// Whether it is the graphics card's that is short.
+            grafica: bool,
+            /// What the model needs.
+            necesaria: u64,
+            /// What there is.
+            libre: u64,
+        },
+        /// A voice model would not load, and no clip can be heard without it.
+        #[error("could not load {}: {motivo}", ruta.display())]
+        Modelo {
+            /// The model's file.
+            ruta: std::path::PathBuf,
+            /// What whisper said.
+            motivo: String,
+        },
         /// `seguir` said stop.
         #[error("cancelado")]
         Cancelado,
@@ -285,7 +305,8 @@ mod analizar {
                     }
                     resumen.analizados += 1;
                 }
-                Err(motivo) => {
+                Err(Fallo::Todos(error)) => return Err(error),
+                Err(Fallo::Clip(motivo)) => {
                     log::warn!("{}: {motivo}", video.id);
                     resumen.fallidos.push((video.id.clone(), motivo));
                 }
@@ -331,20 +352,53 @@ mod analizar {
 
     /// One clip's entry, or why there is none; `clave` is its key in the
     /// cache.
+    /// Why a clip was not analysed.
+    enum Fallo {
+        /// Something about the clip: the run goes on without it.
+        Clip(String),
+        /// Something every clip after it would fail of too.
+        Todos(ErrorTrabajo),
+    }
+
+    impl From<String> for Fallo {
+        fn from(motivo: String) -> Self {
+            Self::Clip(motivo)
+        }
+    }
+
+    impl From<clip::Error> for Fallo {
+        fn from(error: clip::Error) -> Self {
+            match error {
+                clip::Error::Escucha(crate::escucha::Error::Memoria {
+                    grafica,
+                    necesaria,
+                    libre,
+                }) => Self::Todos(ErrorTrabajo::Memoria {
+                    grafica,
+                    necesaria,
+                    libre,
+                }),
+                clip::Error::Escucha(crate::escucha::Error::Modelo { ruta, motivo }) => {
+                    Self::Todos(ErrorTrabajo::Modelo { ruta, motivo })
+                }
+                error => Self::Clip(error.to_string()),
+            }
+        }
+    }
+
     fn uno(
         analista: &mut Analista,
         video: &Video,
         clave: Option<String>,
         trabajo: &Path,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fallo> {
         let escucha = clip::escuchar(
             analista.oido,
             &video.ruta,
             video.duracion,
             video.audio,
             &analista.ajustes,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         let caras = analista
             .caras
             .as_mut()

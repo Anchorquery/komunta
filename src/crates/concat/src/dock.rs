@@ -154,6 +154,13 @@ impl Dock {
         }
     }
 
+    /// Shows `kind`, unless it is up already, in the seat of the first of
+    /// `instead` there is; the narrow dock has fewer than the wide one.
+    /// False when there is none.
+    pub fn reveal(&mut self, kind: PaneKind, instead: &[PaneKind]) -> bool {
+        self.contains(kind) || instead.iter().any(|&seat| self.replace(seat, kind))
+    }
+
     pub fn kind_at(&self, index: usize) -> Option<PaneKind> {
         match self.at(&self.leaf_path(index)?) {
             Dock::Leaf(kind) => Some(*kind),
@@ -455,6 +462,19 @@ mod tests {
         let json = serde_json::to_string(&dock.saved()).unwrap();
         let back: SavedDock = serde_json::from_str(&json).unwrap();
         assert!(same(&Dock::from_saved(&back).unwrap(), &dock));
+    }
+
+    #[test]
+    fn a_pane_is_revealed_in_a_wide_window_and_in_a_narrow_one() {
+        let instead = [PaneKind::Media, PaneKind::Preview];
+        for mut dock in [default_dock(), compact_dock()] {
+            assert!(dock.reveal(PaneKind::Guion, &instead));
+            assert!(dock.contains(PaneKind::Guion));
+            let shown = dock.saved();
+            assert!(dock.reveal(PaneKind::Guion, &instead));
+            assert!(dock.saved() == shown, "up already, it takes no other seat");
+        }
+        assert!(!Dock::Leaf(PaneKind::Timeline).reveal(PaneKind::Guion, &instead));
     }
 
     #[test]

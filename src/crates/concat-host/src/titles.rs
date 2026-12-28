@@ -484,8 +484,9 @@ fn key_of(project: &Project, painting: Painting<'_>, width: u32, height: u32) ->
     // Bumped when the painter's output changes for the same input, so stale
     // files are not mistaken for current ones. 3: left- and right-aligned
     // blocks moved to their anchors. 4: the sidecar gained each word's box,
-    // for a per-word reveal effect to read back.
-    bytes.extend_from_slice(&4u32.to_le_bytes());
+    // for a per-word reveal effect to read back. 5: a bundled face is set
+    // before the machine's of the same name and weight.
+    bytes.extend_from_slice(&5u32.to_le_bytes());
     crate::media::fnv1a(&bytes)
 }
 

@@ -831,11 +831,26 @@ export component GuionPane inherits Pane {
         spacing: 4px;
         alignment: start;
 
-        Text {
-            text: I18n.t("montaje.running");
-            color: Theme.fg;
-            font-size: Theme.fs-lg;
-            font-weight: Theme.weight-title;
+        // The way out is beside the title: in a narrow window the pane is
+        // half its height, and what is under the phases does not fit.
+        HorizontalLayout {
+            spacing: 12px;
+
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: I18n.t("montaje.running");
+                color: Theme.fg;
+                font-size: Theme.fs-lg;
+                font-weight: Theme.weight-title;
+                overflow: elide;
+            }
+
+            Button {
+                label: I18n.t("common.cancel");
+                ghost: true;
+                clicked => { GuionPanel.cancel(); }
+            }
         }
 
         Rectangle { height: 8px; }
@@ -870,23 +885,11 @@ export component GuionPane inherits Pane {
 
         Rectangle { height: 12px; }
 
-        HorizontalLayout {
-            spacing: 12px;
-
-            Button {
-                label: I18n.t("common.cancel");
-                ghost: true;
-                clicked => { GuionPanel.cancel(); }
-            }
-
-            Text {
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-                text: I18n.t("montaje.takesMinutes");
-                color: Theme.fg-dim;
-                font-size: Theme.fs-sm;
-                wrap: word-wrap;
-            }
+        Text {
+            text: I18n.t("montaje.takesMinutes");
+            color: Theme.fg-dim;
+            font-size: Theme.fs-sm;
+            wrap: word-wrap;
         }
     }
 

@@ -862,7 +862,9 @@ struct whisper_state {
 
     whisper_mel mel;
 
-    whisper_batch batch;
+    // Komunta: empty until whisper_init_state fills it. A state that failed
+    // before that freed whatever pointers were lying here.
+    whisper_batch batch = {};
 
     whisper_decoder decoders[WHISPER_MAX_DECODERS];
 
@@ -1021,6 +1023,7 @@ static bool whisper_kv_cache_init(
 
 static void whisper_kv_cache_free(struct whisper_kv_cache & cache) {
     ggml_backend_buffer_free(cache.buffer);
+    cache.buffer = nullptr; // Komunta: a cache that is not made again is not freed twice
 }
 
 static bool whisper_kv_cache_find_slot(
@@ -1283,6 +1286,7 @@ static void aheads_masks_free(struct whisper_aheads_masks & aheads_masks) {
     ggml_free(aheads_masks.ctx);
     ggml_backend_buffer_free(aheads_masks.buffer);
     aheads_masks.ctx = nullptr;
+    aheads_masks.buffer = nullptr;
 }
 
 static size_t aheads_masks_nbytes(struct whisper_aheads_masks & aheads_masks) {
@@ -1862,6 +1866,11 @@ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_con
 
             size_t size_main = ggml_backend_buffer_get_size(buf);
             WHISPER_LOG_INFO("%s: %12s total size = %8.2f MB\n", __func__, ggml_backend_buffer_name(buf), size_main / 1e6);
+        } else {
+            // Komunta: no memory for the weights. Loading them anyway wrote
+            // into tensors with no buffer, which aborts.
+            WHISPER_LOG_ERROR("%s: failed to allocate the model's buffer\n", __func__);
+            return false;
         }
     }
 
@@ -3748,7 +3757,7 @@ struct whisper_context * whisper_init_with_params_no_state(struct whisper_model_
     if (!whisper_model_load(loader, *ctx)) {
         loader->close(loader->context);
         WHISPER_LOG_ERROR("%s: failed to load model\n", __func__);
-        delete ctx;
+        whisper_free(ctx); // Komunta: with what it had allocated
         return nullptr;
     }
 
@@ -5010,6 +5019,12 @@ struct whisper_vad_context * whisper_vad_init_with_params(
 
             size_t size_main = ggml_backend_buffer_get_size(buf);
             WHISPER_LOG_INFO("%s: %12s total size = %8.2f MB\n", __func__, ggml_backend_buffer_name(buf), size_main / 1e6);
+        } else {
+            // Komunta: no memory for the weights. Loading them anyway wrote
+            // into tensors with no buffer, which aborts.
+            WHISPER_LOG_ERROR("%s: failed to allocate the model's buffer\n", __func__);
+            whisper_vad_free(vctx);
+            return nullptr;
         }
     }
 
@@ -7160,7 +7175,8 @@ int whisper_full_with_state(
                                 ctx->model.hparams.n_text_layer,
                                 GGML_PAD(ctx->model.hparams.n_text_ctx, 256)*factor)) {
                         WHISPER_LOG_ERROR("%s: whisper_kv_cache_init() failed for self-attention cache\n", __func__);
-                        whisper_free_state(state);
+                        // Komunta: the state is the caller's, who frees it; freed
+                        // here too, it was freed twice.
                         return -7;
                     }
 

@@ -136,6 +136,25 @@ pub(crate) fn analizar(
             Ok(())
         }
         Err(ErrorTrabajo::Cancelado) => Err(String::new()),
+        Err(ErrorTrabajo::Memoria {
+            grafica,
+            necesaria,
+            libre,
+        }) => {
+            log::error!("montaje: {necesaria} bytes needed, {libre} free (gpu: {grafica})");
+            let gib = |bytes: u64| format!("{:.1}", bytes as f64 / 1_073_741_824.0);
+            let clave = if grafica {
+                "montaje.noGpuMemory"
+            } else {
+                "montaje.noMemory"
+            };
+            Err(tf(clave, &[&gib(necesaria), &gib(libre)]))
+        }
+        Err(ErrorTrabajo::Modelo { ruta, motivo }) => {
+            log::error!("montaje: could not load {}: {motivo}", ruta.display());
+            let modelo = ruta.file_stem().unwrap_or_default().to_string_lossy();
+            Err(tf("montaje.modelWontLoad", &[&modelo]))
+        }
         Err(error) => Err(tf("montaje.analysisFailed", &[&error.to_string()])),
     }
 }

@@ -537,6 +537,42 @@ pub fn report_startup_failure(error: &str) {
     let _ = error;
 }
 
+/// Tells the user the window died in use and offers to open the program
+/// again, on the project it had: `saved` is that project's folder, or why it
+/// could not be written.
+pub fn offer_reopen(saved: Result<Option<String>, String>) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use crate::i18n::{t, tf};
+        let state = match &saved {
+            Ok(Some(_)) => t("studio.windowLostSaved"),
+            Ok(None) => String::new(),
+            Err(error) => tf("studio.couldNotSave", &[error]),
+        };
+        let answer = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Komunta")
+            .set_description(tf("studio.windowLost", &[&state]))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if answer != rfd::MessageDialogResult::Yes {
+            return;
+        }
+        let again = std::env::current_exe().and_then(|program| {
+            let mut program = std::process::Command::new(program);
+            if let Ok(Some(folder)) = &saved {
+                program.arg("--project").arg(folder);
+            }
+            program.spawn()
+        });
+        if let Err(error) = again {
+            log::error!("close: could not open again: {error}");
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = saved;
+}
+
 /// Whether the strip should draw its own window buttons: everywhere the
 /// platform's decorations were taken off, which is everywhere but macOS,
 /// where the traffic lights stay the window's.

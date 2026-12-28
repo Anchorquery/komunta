@@ -494,8 +494,32 @@ impl Fonts {
         };
         self.db
             .query(&query)
+            .map(|id| self.bundled_twin(id))
             .or_else(|| self.db.faces().next().map(|face| face.id))
             .ok_or(Error::NoFont)
+    }
+
+    /// The bundled face that answers to the same family, weight, slant and
+    /// width as `id`, or `id` when there is none. A machine's faces are
+    /// loaded first and the first of equals is picked, so a machine with
+    /// Bebas Neue Book, a hairline that calls itself a 400 as the Regular
+    /// does, set every Bebas title in it.
+    fn bundled_twin(&self, id: fontdb::ID) -> fontdb::ID {
+        let Some(picked) = self.db.face(id) else {
+            return id;
+        };
+        let Some((family, _)) = picked.families.first() else {
+            return id;
+        };
+        self.db
+            .faces()
+            .find(|face| {
+                matches!(face.source, fontdb::Source::Binary(_))
+                    && (face.weight, face.style, face.stretch)
+                        == (picked.weight, picked.style, picked.stretch)
+                    && face.families.iter().any(|(name, _)| name == family)
+            })
+            .map_or(id, |face| face.id)
     }
 
     /// The faces a title is set in and which of them sets each character.
@@ -2242,6 +2266,40 @@ mod tests {
             .pick(&style("\"Hanken Grotesk\"", 700.0, false))
             .expect("quotes stripped");
         assert_eq!(quoted, bundled);
+    }
+
+    /// A machine's face of a bundled one's name and weight does not take its
+    /// place; a weight only the machine has is still the machine's.
+    #[test]
+    fn a_bundled_face_wins_over_the_machines_of_the_same_name_and_weight() {
+        let on_disk = |name: &str| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fonts")
+                .join(name)
+        };
+        let mut db = fontdb::Database::new();
+        for face in ["Montserrat-Bold.ttf", "Montserrat-Black.ttf"] {
+            db.load_font_file(on_disk(face)).expect("a font");
+        }
+        db.load_font_data(include_bytes!("../fonts/Montserrat-Bold.ttf").to_vec());
+        let fonts = Fonts {
+            db,
+            cache: Mutex::default(),
+        };
+        let bundled = |weight: f64| {
+            let id = fonts
+                .pick(&TitleStyle {
+                    font_family: "Montserrat".to_owned(),
+                    font_weight: weight,
+                    ..style("words")
+                })
+                .expect("a face");
+            let face = fonts.db.face(id).expect("its details");
+            assert_eq!(f64::from(face.weight.0), weight);
+            matches!(face.source, fontdb::Source::Binary(_))
+        };
+        assert!(bundled(700.0));
+        assert!(!bundled(900.0));
     }
 
     /// A missing family falls back to a system face and still paints words.

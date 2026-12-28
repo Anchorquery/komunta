@@ -13,6 +13,33 @@ pub fn total() -> Option<u64> {
     *TOTAL.get_or_init(read)
 }
 
+/// The memory this process can still take, in bytes, as of now: what is
+/// free, and never more than the system will still commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Free {
+    /// Physical memory nobody is using, or that can be had at once.
+    pub physical: u64,
+    /// What the system will still promise, page file included. A graphics
+    /// card's allocations are charged here too: with it spent, a card with
+    /// room to spare refuses them.
+    pub commit: u64,
+}
+
+/// What is free now; None where the platform is not asked.
+#[cfg(windows)]
+pub fn free() -> Option<Free> {
+    status().map(|status| Free {
+        physical: status.ullAvailPhys.min(status.ullAvailPageFile),
+        commit: status.ullAvailPageFile,
+    })
+}
+
+/// What is free now; None where the platform is not asked.
+#[cfg(not(windows))]
+pub fn free() -> Option<Free> {
+    None
+}
+
 /// Linux, Android, macOS and the other Unixes: the count of physical pages
 /// times their size, which every one of them answers through `sysconf`.
 #[cfg(unix)]
@@ -28,17 +55,23 @@ fn read() -> Option<u64> {
     (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
 }
 
-/// Windows: `GlobalMemoryStatusEx`, the total physical memory it reports.
+/// Windows: the total physical memory `GlobalMemoryStatusEx` reports.
 #[cfg(windows)]
 fn read() -> Option<u64> {
+    status()
+        .map(|status| status.ullTotalPhys)
+        .filter(|&total| total > 0)
+}
+
+#[cfg(windows)]
+fn status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: the struct is plain data, zeroed and then given its own
     // length as the call requires; the call only writes into it.
     unsafe {
         let mut status: MEMORYSTATUSEX = std::mem::zeroed();
         status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut status) != 0 && status.ullTotalPhys > 0)
-            .then_some(status.ullTotalPhys)
+        (GlobalMemoryStatusEx(&mut status) != 0).then_some(status)
     }
 }
 
@@ -54,5 +87,14 @@ mod tests {
     fn the_machine_says_how_much_memory_it_has() {
         let total = super::total().expect("this platform answers");
         assert!(total >= 512 * 1024 * 1024, "{total} bytes");
+    }
+
+    /// What is free is part of what there is, and never past the commit.
+    #[cfg(windows)]
+    #[test]
+    fn free_memory_is_within_what_the_machine_has() {
+        let free = super::free().expect("Windows answers");
+        assert!(free.physical > 0 && free.physical <= free.commit);
+        assert!(free.physical <= super::total().unwrap());
     }
 }

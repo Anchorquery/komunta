@@ -8108,8 +8108,8 @@ impl Studio {
                 // Komunta: and with what was said to the agent about it.
                 self.asistente.recuperar(std::path::Path::new(&info.path));
                 self.guion.open_guide_once(self.prefs.montaje.guia_vista);
-                if self.guion.linked() && !self.dock.contains(PaneKind::Guion) {
-                    self.dock.replace(PaneKind::Media, PaneKind::Guion);
+                if self.guion.linked() {
+                    self.dock.reveal(PaneKind::Guion, &[PaneKind::Media]);
                 }
                 self.recents = projects::recents(&self.host.dirs.config);
                 self.host.monitor.clear();
@@ -8242,6 +8242,18 @@ impl Studio {
         }
         self.release_project();
         Ok(())
+    }
+
+    /// Writes the open project out once the window is gone, with nobody to
+    /// ask and nothing to repaint: its folder, or None with none open.
+    pub(crate) fn save_without_window(&mut self) -> Result<Option<String>, String> {
+        self.flush_commit();
+        let Some(session) = self.session.as_mut() else {
+            return Ok(None);
+        };
+        let (path, document) = session.prepare_save(None);
+        projects::save_ordered(&path, &document, projects::ticket())?;
+        Ok(Some(path))
     }
 
     /// Asks whether to quit though the project could not be saved: the

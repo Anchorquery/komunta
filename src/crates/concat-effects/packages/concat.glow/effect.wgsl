@@ -43,7 +43,10 @@ fn across(uv: vec2<f32>) -> vec4<f32> {
 /// `across` weighed down its column about `uv`, in its own pixels.
 fn down(uv: vec2<f32>) -> vec4<f32> {
     let rows = 1.0 / across_texel().y;
-    let s = SIGMA * rows / frame.size.y;
+    // `across` has the layer's rows at the most, so this is `SIGMA` at the
+    // most: said, because Windows 10's software adapter reads a picture's
+    // size as nothing in some pixels, whose loop below never ended.
+    let s = min(SIGMA * rows / frame.size.y, SIGMA);
     let centre = uv.y * rows;
     let first = floor(centre - REACH * s - 0.5) + 0.5;
     let pairs = i32(ceil(REACH * s)) + 1;

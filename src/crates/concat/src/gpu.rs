@@ -55,10 +55,6 @@ impl Gpu {
         } else {
             wgpu::Backends::VULKAN
         };
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
         // CONCAT_GPU=software opens the software rasteriser - WARP on
         // Windows, lavapipe on Linux - in place of the GPU: the way round a
         // driver that draws the whole window as coloured dots (#389, #242),
@@ -69,12 +65,17 @@ impl Gpu {
         if software {
             log::warn!("CONCAT_GPU=software: the window draws on the software rasteriser");
         }
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: software,
-            ..Default::default()
-        }))
-        .ok()?;
+        let open = |software: bool| {
+            let instance = concat_host::export::gpu_instance(backends, software);
+            let options = wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: software,
+                ..Default::default()
+            };
+            let adapter = pollster::block_on(instance.request_adapter(&options)).ok()?;
+            Some((instance, adapter))
+        };
+        let (mut instance, mut adapter) = open(software)?;
         // This is not always a GPU. wgpu ranks a CPU adapter last but never
         // leaves it out, so on a machine whose hardware it will not drive -
         // its D3D12 backend wants resource binding tier 2, which Intel's
@@ -82,6 +83,13 @@ impl Gpu {
         // WARP, Windows' software rasteriser. The window still opens on it;
         // see `is_software` and platform.rs for what that changes.
         // https://github.com/jub0t/Concat/issues/135
+        // Then it is opened as the software one is: see `gpu_instance`.
+        if !software
+            && adapter.get_info().device_type == wgpu::DeviceType::Cpu
+            && let Some(fallback) = open(true)
+        {
+            (instance, adapter) = fallback;
+        }
         let info = adapter.get_info();
         log::info!(
             "GPU adapter: {} ({:?}, {:?}, {})",

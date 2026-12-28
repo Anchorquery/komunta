@@ -273,6 +273,18 @@ fn open_project(studio: &Studio) -> Option<PathBuf> {
         .map(|session| PathBuf::from(session.path()))
 }
 
+/// Gives a narrow window its monitor back, where the progress was: it shows
+/// the montage. One that failed keeps the pane, which says why.
+fn monitor_back(studio: &mut Studio) {
+    let narrow = match studio.compact {
+        true => &mut studio.dock,
+        false => &mut studio.dock_aside,
+    };
+    if !narrow.contains(PaneKind::Preview) {
+        narrow.replace(PaneKind::Guion, PaneKind::Preview);
+    }
+}
+
 impl MontajePane {
     /// Applies one message.
     pub fn update(&mut self, msg: MontajeMsg, studio: &mut Studio) {
@@ -728,8 +740,10 @@ impl MontajePane {
         self.progress = 0.0;
         self.message = t("montaje.starting");
         self.parada = Parada::default();
-        if !studio.dock.contains(PaneKind::Guion) {
-            studio.dock.replace(PaneKind::Media, PaneKind::Guion);
+        // Its progress, and the button that stops it, are in the script's
+        // pane: up in both docks, for the window may change width under it.
+        for dock in [&mut studio.dock, &mut studio.dock_aside] {
+            dock.reveal(PaneKind::Guion, &[PaneKind::Media, PaneKind::Preview]);
         }
         let corrida = Corrida {
             datos: datos(studio),
@@ -769,6 +783,7 @@ impl MontajePane {
             // Cancelled: nothing to say.
             Err(error) if error.is_empty() => {
                 self.message.clear();
+                monitor_back(studio);
                 return;
             }
             Err(error) => {
@@ -787,6 +802,7 @@ impl MontajePane {
         match crate::panes::guion::graft(studio, &mut encargo, nuevo) {
             Ok(()) => {
                 self.message.clear();
+                monitor_back(studio);
                 studio.notify(&tf("montaje.done", &[&encargo.receta.nombre]), false);
             }
             Err(error) => {
