@@ -383,10 +383,12 @@ pub fn aplicar(trabajo: &mut Trabajo, receta: &Receta, max_letras: usize) {
         ModoSubtitulos::Documento if trabajo.plan.entero() && trabajo.plan.subtitulos.is_empty() => {
             trabajo.plan.subtitulos = subtitulos_de_la_voz(trabajo, max_letras);
         }
-        // The plan has each sentence of the document whole: two lines at most.
+        // The plan has each sentence of the document whole: two lines at
+        // most. Words do not fill a line to its end: twice its letters
+        // took three lines, and five thirds of them take two.
         ModoSubtitulos::Documento if trabajo.plan.entero() => {
             let enteros = std::mem::take(&mut trabajo.plan.subtitulos);
-            trabajo.plan.subtitulos = crate::subtitulado::partir(enteros, max_letras * 2);
+            trabajo.plan.subtitulos = crate::subtitulado::partir(enteros, max_letras * 5 / 3);
         }
         _ => {}
     }
