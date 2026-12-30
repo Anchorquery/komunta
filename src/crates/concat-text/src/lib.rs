@@ -485,6 +485,9 @@ impl Fonts {
         if !family.is_empty() {
             families.push(fontdb::Family::Name(family));
         }
+        if let Some(id) = self.face_called(family) {
+            return Ok(self.bundled_twin(id));
+        }
         families.push(fontdb::Family::SansSerif);
         let query = fontdb::Query {
             families: &families,
@@ -497,6 +500,31 @@ impl Fonts {
             .map(|id| self.bundled_twin(id))
             .or_else(|| self.db.faces().next().map(|face| face.id))
             .ok_or(Error::NoFont)
+    }
+
+    /// The face whose own name is `name` when no family is called that:
+    /// "Montserrat Extra Bold" is Montserrat's 800, "Montserrat-ExtraBold"
+    /// inside the file. Such a title was set in the machine's sans-serif.
+    fn face_called(&self, name: &str) -> Option<fontdb::ID> {
+        let plain = |name: &str| -> String {
+            name.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        let wanted = plain(name);
+        let is_family = |face: &fontdb::FaceInfo| {
+            face.families
+                .iter()
+                .any(|(family, _)| family.eq_ignore_ascii_case(name))
+        };
+        if wanted.is_empty() || self.db.faces().any(is_family) {
+            return None;
+        }
+        self.db
+            .faces()
+            .find(|face| plain(&face.post_script_name) == wanted)
+            .map(|face| face.id)
     }
 
     /// The bundled face that answers to the same family, weight, slant and
@@ -2300,6 +2328,30 @@ mod tests {
         };
         assert!(bundled(700.0));
         assert!(!bundled(900.0));
+    }
+
+    /// A face asked for by its whole name is found, spaced as it may be;
+    /// a family's name still means the family, and an unknown one nothing.
+    #[test]
+    fn a_face_is_found_by_its_whole_name() {
+        let fonts = Fonts::with_system(false);
+        let picked = |family: &str| {
+            let id = fonts
+                .pick(&TitleStyle {
+                    font_family: family.to_owned(),
+                    font_weight: 700.0,
+                    ..style("words")
+                })
+                .expect("a face");
+            let face = fonts.db.face(id).expect("its details");
+            (face.families[0].0.clone(), face.weight.0)
+        };
+        let extra_bold = ("Montserrat".to_owned(), 800);
+        assert_eq!(picked("\"Montserrat Extra Bold\""), extra_bold);
+        assert_eq!(picked("Montserrat ExtraBold"), extra_bold);
+        assert_eq!(picked("Montserrat"), ("Montserrat".to_owned(), 700));
+        assert_eq!(picked("Bebas Neue").0, "Bebas Neue");
+        assert!(fonts.face_called("No Such Face").is_none());
     }
 
     /// A missing family falls back to a system face and still paints words.
