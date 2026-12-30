@@ -9,11 +9,25 @@
 use std::ops::Range;
 
 use crate::entrada::{ClipAnalisis, Palabra, Subtitulo};
+use crate::linea::Sub;
 
 /// A silence this long, in seconds, ends a stretch.
 const PAUSA: f64 = 0.6;
 /// The most words in a stretch.
 const PALABRAS_POR_TRAMO: usize = 12;
+/// The longest a word is taken to last, in seconds: the transcriber
+/// stretches the last one over the applause after it.
+const PALABRA_MAX: f64 = 1.5;
+/// A silence this long, in seconds, inside a caption leaves on one side of
+/// it words that are not worth waiting with the caption on screen.
+const PAUSA_LARGA: f64 = 2.5;
+/// The letters read in a second.
+const LETRAS_POR_SEGUNDO: f64 = 17.0;
+/// The shortest and the longest a caption is meant to last, in seconds.
+const DURACION: (f64, f64) = (1.0, 7.0);
+/// How far from the voice a caption may start to give others the time to
+/// be read, in seconds: later, and sooner.
+const DERIVA: (f64, f64) = (1.2, 0.8);
 
 /// A few words said in a row.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +124,8 @@ struct Bloque {
     palabras: Option<(usize, usize)>,
 }
 
-/// The captions of the `frases` placed, in order: each over the words of
+/// The captions of the `frases` placed, in the order they are said (that of
+/// `colocadas`, by their first stretch): each over the words of
 /// its stretches. Sentences sharing stretches share their words by length.
 pub fn colocar(frases: &[String], colocadas: &[Colocada], tramos: &[Tramo]) -> Vec<Subtitulo> {
     let mut bloques = bloques(frases, colocadas, tramos);
@@ -279,6 +294,56 @@ fn cortar(texto: &str, max: usize) -> Vec<String> {
     piezas
 }
 
+/// The words of `desde..=hasta` to time a caption by: without the ones a
+/// long silence leaves apart, as an "And" said before the applause.
+pub(crate) fn sin_apartadas(palabras: &[Palabra], desde: usize, hasta: usize) -> (usize, usize) {
+    let mut grupos = vec![(desde, desde)];
+    for n in desde + 1..=hasta.min(palabras.len().saturating_sub(1)) {
+        let acaba = palabras[n - 1].fin.min(palabras[n - 1].ini + PALABRA_MAX);
+        match grupos.last_mut() {
+            Some(grupo) if palabras[n].ini - acaba < PAUSA_LARGA => grupo.1 = n,
+            _ => grupos.push((n, n)),
+        }
+    }
+    let largo = |(a, b): &(usize, usize)| b + 1 - a;
+    let mayor = grupos.iter().map(largo).max().unwrap_or(1);
+    grupos.retain(|g| largo(g) * 3 > mayor);
+    (grupos[0].0, grupos[grupos.len() - 1].1)
+}
+
+/// When a caption ends whose last word is said from `ini` to `fin`.
+pub(crate) fn fin_de_palabra(ini: f64, fin: f64) -> f64 {
+    fin.min(ini + PALABRA_MAX)
+}
+
+/// The time a caption takes to be read.
+fn lectura(sub: &Sub) -> f64 {
+    (sub.texto.chars().count() as f64 / LETRAS_POR_SEGUNDO).clamp(DURACION.0, DURACION.1)
+}
+
+/// Gives the captions, in order, the time to be read, for a translation is
+/// often longer than what it translates: first from the silence after each
+/// and from the captions that follow, which start a little later; what is
+/// still missing, from before it. None starts further from the voice than
+/// [`DERIVA`], nor stays longer than [`DURACION`].
+pub(crate) fn acompasar(subs: &mut [Sub], duracion: f64) {
+    let voz: Vec<f64> = subs.iter().map(|s| s.ini).collect();
+    let mut libre = 0.0_f64;
+    for (n, sub) in subs.iter_mut().enumerate() {
+        let tope = voz.get(n + 1).map_or(duracion, |siguiente| siguiente + DERIVA.0);
+        sub.ini = sub.ini.max(libre);
+        sub.fin = sub.fin.max(sub.ini + lectura(sub)).min(tope).min(sub.ini + DURACION.1);
+        libre = sub.fin;
+    }
+    for n in (0..subs.len()).rev() {
+        if let Some(siguiente) = subs.get(n + 1).map(|s| s.ini) {
+            subs[n].fin = subs[n].fin.min(siguiente);
+        }
+        let antes = (subs[n].fin - lectura(&subs[n])).max(voz[n] - DERIVA.1).max(0.0);
+        subs[n].ini = subs[n].ini.min(antes);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +443,56 @@ mod tests {
         assert_eq!(subs.iter().map(|s| s.texto.as_str()).collect::<Vec<_>>().join(" "), texto);
         assert_eq!((subs[0].desde, subs[subs.len() - 1].hasta), (Some(10), Some(29)));
         assert!(subs.windows(2).all(|par| par[0].hasta.unwrap() + 1 == par[1].desde.unwrap()));
+    }
+
+    fn sub(texto: &str, ini: f64, fin: f64) -> Sub {
+        Sub {
+            indice: 0,
+            texto: texto.to_owned(),
+            estilo: "normal".to_owned(),
+            posicion: "abajo".to_owned(),
+            ini,
+            fin,
+            apilar: None,
+            apilar_arriba: false,
+            destello: None,
+            palabras: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_word_left_apart_by_the_applause_does_not_hold_the_caption() {
+        let mut clip = clip("politika. Eta horrexegatik argi diogu dena");
+        let palabras = &mut clip.transcripcion.as_mut().unwrap().palabras;
+        palabras[1].fin = palabras[1].ini + 3.0;
+        for p in &mut palabras[2..] {
+            p.ini += 13.0;
+            p.fin += 13.0;
+        }
+        assert_eq!(sin_apartadas(palabras, 1, 5), (2, 5));
+        assert_eq!(sin_apartadas(palabras, 1, 1), (1, 1));
+        // Half before and half after: it is one sentence with a pause.
+        assert_eq!(sin_apartadas(palabras, 0, 3), (0, 3));
+        assert_eq!(fin_de_palabra(422.9, 439.0), 424.4);
+    }
+
+    #[test]
+    fn captions_get_the_time_to_be_read_and_stay_near_the_voice() {
+        let largo = "Y aquí también quiero dejar algo claro:"; // 39 letters, 2.3 s
+        let mut subs = vec![sub("Sí.", 0.0, 4.0), sub(largo, 4.0, 4.9), sub("Vale.", 4.9, 9.0), sub(largo, 20.0, 21.0)];
+        acompasar(&mut subs, 60.0);
+        let dura = |s: &Sub| s.fin - s.ini;
+        assert!(dura(&subs[1]) > 2.2 && dura(&subs[3]) > 2.2, "{subs:?}");
+        assert!(subs[1].ini >= 3.2 && subs[2].ini < 6.11, "{subs:?}");
+        assert!(subs.windows(2).all(|s| s[0].fin <= s[1].ini + 1e-9), "{subs:?}");
+        assert_eq!(subs[3].ini, 20.0, "with silence after it, it starts with the voice");
+    }
+
+    #[test]
+    fn a_caption_never_outstays_its_reading() {
+        let mut subs = vec![sub("Hola.", 0.0, 19.0), sub("Adiós.", 58.9, 59.5)];
+        acompasar(&mut subs, 60.0);
+        assert_eq!((subs[0].fin, subs[1].fin), (7.0, 59.9));
     }
 
     #[test]

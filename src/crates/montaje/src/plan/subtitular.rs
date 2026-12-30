@@ -26,6 +26,10 @@ use crate::subtitulado::{self, Colocada, Tramo};
 
 /// How many sentences may be missing from an answer before it is sent back.
 const OLVIDOS: usize = 3;
+/// How many stretches a sentence may go back from the ones before it in
+/// the document: who speaks swaps a sentence or two, but an answer that
+/// goes back further has lost its place.
+const RETROCESO: usize = 5;
 
 const INSTRUCCIONES: &str = r##"Vas a poner los subtítulos de un vídeo. Tienes dos listas:
 
@@ -35,9 +39,13 @@ const INSTRUCCIONES: &str = r##"Vas a poner los subtítulos de un vídeo. Tienes
 
 Di sobre qué tramos de VOZ va cada frase de TEXTO: los que dicen lo mismo que ella. No corrijas, traduzcas ni escribas nada.
 
-- Las dos listas van en el mismo orden. Los tramos no pueden retroceder de una frase a la siguiente.
+- Las dos listas van casi en el mismo orden. Quien habla puede adelantar o atrasar alguna frase: ponla donde se dice, aunque
+  retroceda un par de tramos, pero no más de 5.
+- Si varias frases van sobre el mismo tramo, escríbelas en "lineas" en el orden en que se dicen.
 - Guíate por el sentido, y ayúdate de nombres propios, cifras y frases que se repiten para no perder el sitio.
 - Varias frases seguidas pueden ir sobre el mismo tramo, y una frase sobre varios seguidos.
+- Quien habla puede acortar el texto o decirlo con otras palabras: coloca la frase si el sentido es el mismo, aunque en la
+  voz sea más breve, y déjala fuera si nada de lo que dice se oye.
 - Los títulos, rótulos, acotaciones y frases que no se dicen en el vídeo van en "no_dichas".
 - Si se dice algo que el documento no tiene, deja esos tramos sin ninguna frase: no les pongas una que no les toca.
 - Todas las frases de TEXTO tienen que aparecer, hasta la última: en "lineas" o en "no_dichas".
@@ -155,7 +163,7 @@ fn leer_colocadas(respuesta: &Value, frases: usize, tramos: usize) -> Result<Vec
         return Err(vec!["\"lineas\" está vacío: coloca las frases de TEXTO que se dicen en el vídeo.".into()]);
     };
     let mut errores = Vec::new();
-    let mut puestas: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+    let mut colocadas: Vec<Colocada> = Vec::new();
     for linea in lineas {
         let numeros: Vec<usize> =
             linea.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect();
@@ -163,41 +171,55 @@ fn leer_colocadas(respuesta: &Value, frases: usize, tramos: usize) -> Result<Vec
             [frase, desde, hasta]
                 if (1..=frases).contains(&frase) && 1 <= desde && desde <= hasta && hasta <= tramos =>
             {
-                puestas.entry(frase - 1).or_insert((desde - 1, hasta - 1));
+                if colocadas.iter().all(|c| c.frase != frase - 1) {
+                    colocadas.push(Colocada { frase: frase - 1, desde: desde - 1, hasta: hasta - 1 });
+                }
             }
             _ => errores.push(format!(
                 "{linea} no vale: es [frase de 1 a {frases}, primer tramo, último tramo], con tramos de 1 a {tramos}."
             )),
         }
     }
-    let mut ultimo = 0;
-    for (frase, (desde, _)) in &puestas {
-        if *desde < ultimo {
-            errores.push(format!(
-                "La frase {} empieza en el tramo {}, antes que la anterior (tramo {}).",
-                frase + 1,
-                desde + 1,
-                ultimo + 1
-            ));
-        }
-        ultimo = ultimo.max(*desde);
-    }
-    errores.extend(olvidadas(respuesta, frases, &puestas));
+    errores.extend(perdidas(&colocadas));
+    errores.extend(olvidadas(respuesta, frases, &colocadas));
     if errores.is_empty() {
-        Ok(puestas.into_iter().map(|(frase, (desde, hasta))| Colocada { frase, desde, hasta }).collect())
+        // As they are said; over the same stretch, as the answer has them.
+        colocadas.sort_by_key(|c| c.desde);
+        Ok(colocadas)
     } else {
         errores.truncate(20);
         Err(errores)
     }
 }
 
+/// An error for each sentence placed too far back from the ones before it
+/// in the document ([`RETROCESO`]).
+fn perdidas(colocadas: &[Colocada]) -> Vec<String> {
+    let por_frase: BTreeMap<usize, usize> = colocadas.iter().map(|c| (c.frase, c.desde)).collect();
+    let mut ultimo = 0;
+    let mut errores = Vec::new();
+    for (frase, desde) in por_frase {
+        if desde + RETROCESO < ultimo {
+            errores.push(format!(
+                "La frase {} empieza en el tramo {}, muy por detrás de las anteriores (tramo {}).",
+                frase + 1,
+                desde + 1,
+                ultimo + 1
+            ));
+        }
+        ultimo = ultimo.max(desde);
+    }
+    errores
+}
+
 /// The error for an answer that says nothing of too many sentences, as one
 /// that gives up halfway does. A few are taken as not said.
-fn olvidadas(respuesta: &Value, frases: usize, puestas: &BTreeMap<usize, (usize, usize)>) -> Option<String> {
+fn olvidadas(respuesta: &Value, frases: usize, colocadas: &[Colocada]) -> Option<String> {
+    let puestas: BTreeSet<usize> = colocadas.iter().map(|c| c.frase).collect();
     let no_dichas: BTreeSet<usize> =
         respuesta["no_dichas"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect();
     let faltan: Vec<String> = (1..=frases)
-        .filter(|n| !puestas.contains_key(&(n - 1)) && !no_dichas.contains(n))
+        .filter(|n| !puestas.contains(&(n - 1)) && !no_dichas.contains(n))
         .map(|n| n.to_string())
         .collect();
     (faltan.len() > OLVIDOS.max(frases / 20))
@@ -295,7 +317,7 @@ mod tests {
         let trabajo = preparar("entero", testua());
         // The first answer forgets nothing; it only goes back in time.
         let bien = r#"{"lineas": [[1, 1, 3], [3, 4, 7], [4, 8, 9]], "no_dichas": [2]}"#;
-        let mal = r#"{"lineas": [[1, 4, 4], [3, 1, 2], [4, 8, 9]], "no_dichas": [2]}"#;
+        let mal = r#"{"lineas": [[1, 8, 8], [3, 1, 2], [4, 8, 9]], "no_dichas": [2]}"#;
         let receta = subtitular_entero();
         let plan = pedir(&trabajo, &receta, vec![Ok(mal), Ok(bien)]).unwrap();
         let textos: Vec<&str> =
@@ -310,6 +332,15 @@ mod tests {
         let inicios: Vec<f64> = linea.subtitulos.iter().map(|s| s.ini).collect();
         assert_eq!(inicios, [3.0, 9.0, 17.0], "each when it is said");
         let _ = std::fs::remove_dir_all(&trabajo);
+    }
+
+    #[test]
+    fn sentences_said_in_another_order_go_where_they_are_said() {
+        let respuesta = json!({"lineas": [[1, 1, 2], [4, 3, 3], [2, 3, 3], [3, 4, 5], [5, 2, 2]]});
+        let frases: Vec<usize> = leer_colocadas(&respuesta, 5, 9).unwrap().iter().map(|c| c.frase + 1).collect();
+        assert_eq!(frases, [1, 5, 4, 2, 3]);
+        let perdida = json!({"lineas": [[1, 1, 1], [2, 9, 9], [3, 2, 2]]});
+        assert!(leer_colocadas(&perdida, 3, 9).unwrap_err()[0].contains("La frase 3"));
     }
 
     #[test]

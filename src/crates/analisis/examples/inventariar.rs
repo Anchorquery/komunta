@@ -13,7 +13,8 @@ use analisis::{hojas, ingesta};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let uso = "inventariar <material> <job folder> [--guion <file>] [--hojas]";
     let mut argumentos = std::env::args().skip(1);
-    let material = PathBuf::from(argumentos.next().ok_or(uso)?);
+    // The project keeps the paths: a relative one would show black.
+    let material = std::path::absolute(argumentos.next().ok_or(uso)?)?;
     let trabajo = PathBuf::from(argumentos.next().ok_or(uso)?);
     let (mut guion, mut con_hojas) = (None, false);
     while let Some(argumento) = argumentos.next() {

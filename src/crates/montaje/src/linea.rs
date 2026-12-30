@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::Error;
 use crate::entrada::{ClipAnalisis, Palabra, Ritmo, Subtitulo, Toma, Trabajo};
+use crate::subtitulado;
 
 /// Air before each piece of speech.
 pub const ACOLCHADO_INI: f64 = 0.08;
@@ -692,9 +693,19 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
         Ok(dichas)
     };
 
+    let toma_entera = |k: usize| plan.tomas.get(k).is_some_and(|toma| toma.entera);
     let mut subs = Vec::new();
     for (indice, s) in plan.subtitulos.iter().enumerate() {
         let (ini, fin) = match (s.desde, s.hasta) {
+            (Some(desde), Some(hasta)) if toma_entera(s.toma) => {
+                let palabras = palabras_de(&plan.tomas[s.toma].clip)?;
+                let (desde, hasta) = subtitulado::sin_apartadas(palabras, desde, hasta);
+                let fin = subtitulado::fin_de_palabra(
+                    tiempo(s.toma, hasta, true)?,
+                    tiempo(s.toma, hasta, false)?,
+                );
+                (tiempo(s.toma, desde, true)?, fin)
+            }
             (Some(desde), Some(hasta)) => {
                 (tiempo(s.toma, desde, true)?, tiempo(s.toma, hasta, false)?)
             }
@@ -800,6 +811,9 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
 
     // B-roll anchored to a caption has its place: now the captions too
     // short to read can borrow time or join a neighbour.
+    if plan.entero() {
+        subtitulado::acompasar(&mut subs, duracion_voz);
+    }
     legibles(&mut subs);
 
     let musica = musica.map(|(m, audio)| MusicaLinea {

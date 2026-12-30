@@ -20,7 +20,7 @@ const USO: &str = "planificar <montage folder> <job> [--ia <modo>] [--plantilla 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut argumentos = std::env::args().skip(1);
     let datos = Datos { carpeta: PathBuf::from(argumentos.next().ok_or(USO)?) };
-    let trabajo = PathBuf::from(argumentos.next().ok_or(USO)?);
+    let trabajo = std::path::absolute(argumentos.next().ok_or(USO)?)?;
     let (mut ia, mut plantilla, mut reglas) = (Ia::default(), "mensaje_a_camara".to_owned(), String::new());
     let (mut solo, mut solo_imagenes) = (false, false);
     let mut fotos: Option<PathBuf> = None;
