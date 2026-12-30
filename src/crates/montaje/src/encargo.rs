@@ -119,21 +119,14 @@ impl Encargo {
     /// What the quality check finds in `trabajo`'s plan as this job would
     /// lay it out: under its recipe, for its main frame.
     pub fn revisar(&self, trabajo: &Trabajo) -> Result<Vec<Aviso>, Error> {
-        let horizontal = self
-            .formatos
-            .first()
-            .and_then(|f| Formato::de(f))
-            .is_some_and(|f| f.horizontal());
-        let (trabajo, linea) = crate::linea_final(trabajo.clone(), &self.receta, horizontal)?;
+        let (trabajo, linea) = crate::linea_final(trabajo.clone(), &self.receta, self.horizontal())?;
         Ok(revision::revisar(&trabajo, &linea))
     }
 
-    /// Whether the main frame is wider than tall, or square.
+    /// Whether its captions are cut for a wide frame ([`Receta::para_ancho`]).
     pub fn horizontal(&self) -> bool {
-        self.formatos
-            .first()
-            .and_then(|f| Formato::de(f))
-            .is_some_and(|f| f.horizontal())
+        let formatos: Vec<Formato> = self.formatos.iter().filter_map(|f| Formato::de(f)).collect();
+        !formatos.is_empty() && self.receta.para_ancho(&formatos)
     }
 
     /// The rules the planner gets for this job, as the run gave them: the

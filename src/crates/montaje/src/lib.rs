@@ -95,14 +95,15 @@ pub enum Error {
 }
 
 /// The project for a job folder under a recipe, checked by loading it the
-/// way the editor does. Captions are cut to fit the main frame's width.
+/// way the editor does. Captions are cut to fit the main frame's width, or
+/// the narrowest's when the video is only captioned: all of them are read.
 pub fn montar(
     carpeta: &Path,
     nombre: &str,
     receta: &Receta,
     opciones: &Opciones,
 ) -> Result<(Project, DocumentSettings), Error> {
-    let horizontal = opciones.formatos.first().is_some_and(Formato::horizontal);
+    let horizontal = receta.para_ancho(&opciones.formatos);
     let (trabajo, linea) = linea_final(Trabajo::leer(carpeta)?, receta, horizontal)?;
     let fps = trabajo.cadencia().unwrap_or(opciones.fps);
     let project = construir_proyecto(&trabajo, &linea, &Opciones { fps, ..opciones.clone() })?;

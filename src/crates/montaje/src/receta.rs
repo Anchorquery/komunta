@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::entrada::{Ritmo, Subtitulo, Trabajo};
+use crate::proyecto::Formato;
 
 /// What a montage does with captions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,22 @@ pub enum ModoSubtitulos {
     /// No captions.
     Ninguno,
 }
+
+impl ModoSubtitulos {
+    /// What the mode means for a video captioned whole ([`Receta::integro`]):
+    /// nobody picks key phrases of it, so all it says is captioned.
+    pub fn para_entero(self) -> ModoSubtitulos {
+        match self {
+            ModoSubtitulos::Claves => ModoSubtitulos::Documento,
+            otro => otro,
+        }
+    }
+}
+
+/// The letters that fit in two lines of a wide frame, and of an upright or
+/// square one. Words do not fill a line to its end: with twice a line's
+/// letters many captions took three.
+const DOS_LINEAS: (usize, usize) = (70, 30);
 
 /// Where a montage's music comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +152,19 @@ impl Default for Receta {
             gigante: false,
             encuadre: Encuadre::FondoBorroso,
             integro: false,
+        }
+    }
+}
+
+impl Receta {
+    /// Whether the captions are cut for a wide frame, made in `formatos`:
+    /// the main one tells, but a video only captioned is read in all of
+    /// them, and a square one has no room for a wide one's lines.
+    pub fn para_ancho(&self, formatos: &[Formato]) -> bool {
+        if self.integro {
+            formatos.iter().all(|f| f.ancho > f.alto)
+        } else {
+            formatos.first().is_some_and(Formato::horizontal)
         }
     }
 }
@@ -370,7 +400,8 @@ pub fn guardar(carpeta: &Path, receta: &Receta) -> Result<(), Error> {
 /// they come up word by word is the recipe's too.
 pub fn aplicar(trabajo: &mut Trabajo, receta: &Receta, max_letras: usize) {
     trabajo.ritmo = receta.ritmo;
-    match receta.subtitulos {
+    let entero = trabajo.plan.entero();
+    match if entero { receta.subtitulos.para_entero() } else { receta.subtitulos } {
         ModoSubtitulos::Ninguno => {
             soltar_recursos(trabajo);
             trabajo.plan.subtitulos.clear();
@@ -380,15 +411,14 @@ pub fn aplicar(trabajo: &mut Trabajo, receta: &Receta, max_letras: usize) {
             trabajo.plan.subtitulos.extend(voz);
         }
         // No document to take them from.
-        ModoSubtitulos::Documento if trabajo.plan.entero() && trabajo.plan.subtitulos.is_empty() => {
+        ModoSubtitulos::Documento if entero && trabajo.plan.subtitulos.is_empty() => {
             trabajo.plan.subtitulos = subtitulos_de_la_voz(trabajo, max_letras);
         }
         // The plan has each sentence of the document whole: two lines at
-        // most. Words do not fill a line to its end: twice its letters
-        // took three lines, and five thirds of them take two.
-        ModoSubtitulos::Documento if trabajo.plan.entero() => {
+        // most, which is fewer letters in an upright or square frame.
+        ModoSubtitulos::Documento if entero => {
             let enteros = std::mem::take(&mut trabajo.plan.subtitulos);
-            trabajo.plan.subtitulos = crate::subtitulado::partir(enteros, max_letras * 5 / 3);
+            trabajo.plan.subtitulos = crate::subtitulado::partir(enteros, if max_letras < 42 { DOS_LINEAS.1 } else { DOS_LINEAS.0 });
         }
         _ => {}
     }

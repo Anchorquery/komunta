@@ -490,6 +490,18 @@ impl MontajePane {
         self.flash = i32::from(!encargo.receta.gigante);
         self.framing = i32::from(encargo.receta.encuadre == Encuadre::Llenar);
         self.words = i32::from(encargo.receta.aparicion == Aparicion::Palabra);
+        // The captions asked for, when they are not the kind's own.
+        self.captions = match self.recipes.get(self.recipe) {
+            Some(propia) if !propia.es_automatica() && propia.subtitulos != encargo.receta.subtitulos => {
+                match encargo.receta.subtitulos {
+                    ModoSubtitulos::Documento => 1,
+                    ModoSubtitulos::Voz => 2,
+                    ModoSubtitulos::Claves => 3,
+                    ModoSubtitulos::Ninguno => 4,
+                }
+            }
+            _ => 0,
+        };
         if !encargo.formatos.is_empty() {
             let has = |frame: &str| encargo.formatos.iter().any(|f| f == frame);
             self.vertical = has("vertical");
@@ -847,6 +859,7 @@ impl MontajePane {
                 .map(|r| r.descripcion.as_str())
                 .unwrap_or("")
                 .into(),
+            whole: self.recipes.get(self.recipe).is_some_and(|r| r.integro),
             request: self.request.as_str().into(),
             vertical: self.vertical,
             wide: self.wide,

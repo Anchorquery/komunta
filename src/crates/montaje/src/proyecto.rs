@@ -449,8 +449,10 @@ fn linea_de_tiempo(
         clips.push((Capa::Voz, clip));
     }
 
-    // The warm flare over the speaker (not over shots).
-    if kit.destello > 0.0
+    // The warm flare over the speaker (not over shots), never over a video
+    // that is only captioned: it goes as it was filmed.
+    if !trabajo.plan.entero()
+        && kit.destello > 0.0
         && let Some(ruta) = &kit.destello_video
         && let Some(sondeo) = (opciones.sondear)(ruta)
         && sondeo.duracion > 0.5

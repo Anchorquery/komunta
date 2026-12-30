@@ -38,6 +38,9 @@ export struct MontajeData {
     recipes: [string],
     /// What the chosen recipe makes.
     recipe-note: string,
+    /// The kind only captions the videos, whole: no cuts to pace and no
+    /// emphasis to flash.
+    whole: bool,
     /// "¿Qué quieres?", as typed.
     request: string,
     vertical: bool,
@@ -521,7 +524,7 @@ export component MontajeDialog inherits Modal {
                     }
                 }
 
-                FormRow {
+                if !root.data.whole: FormRow {
                     label: I18n.upper("montaje.pace");
                     stacked: root.narrow;
 
@@ -544,7 +547,7 @@ export component MontajeDialog inherits Modal {
                     }
                 }
 
-                FormRow {
+                if !root.data.whole: FormRow {
                     label: I18n.upper("montaje.flash");
                     stacked: root.narrow;
 

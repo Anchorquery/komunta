@@ -82,7 +82,7 @@ fn subtitular_con(
         notas.push("IMPORTANTE: no se oye a nadie hablar; el vídeo sale sin subtítulos.".into());
     }
     let documento = documento(&inventario)
-        .filter(|_| receta.subtitulos == ModoSubtitulos::Documento && !tramos.is_empty());
+        .filter(|_| receta.subtitulos.para_entero() == ModoSubtitulos::Documento && !tramos.is_empty());
     let mut cerebro = "Komunta".to_owned();
     let mut subtitulos = Vec::new();
     if let Some(documento) = documento {
