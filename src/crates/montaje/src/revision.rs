@@ -91,6 +91,13 @@ impl Aviso {
 /// Every warning for the plan of `trabajo`, laid out as `linea`.
 pub fn revisar(trabajo: &Trabajo, linea: &Linea) -> Vec<Aviso> {
     let mut avisos = Vec::new();
+    // A video only captioned has its captions to look at: what is said, how
+    // long and how many times is the speaker's.
+    if trabajo.plan.entero() {
+        avisos.extend(subtitulos(linea));
+        avisos.extend(voz_sin_subtitulo(trabajo, linea));
+        return avisos;
+    }
     avisos.extend(frases_cortadas(trabajo));
     avisos.extend(textos_repetidos(trabajo));
     avisos.extend(recursos_fuera_de_lugar(trabajo));

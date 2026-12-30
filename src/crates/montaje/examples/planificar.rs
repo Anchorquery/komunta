@@ -62,6 +62,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         imagenes_aparte: true,
     };
     let inicio = std::time::Instant::now();
+    if let Some(receta) = montaje::receta::de_serie().iter().find(|r| r.integro && r.id == plantilla) {
+        plan::subtitular(&encargo, receta, |avance| eprintln!("[{}] {}", avance.fase, avance.mensaje))?;
+        eprintln!("{:.1} s", inicio.elapsed().as_secs_f64());
+        return Ok(());
+    }
     if !solo_imagenes && fotos.is_none() {
         match plan::preparar(&encargo, |avance| eprintln!("[{}] {}", avance.fase, avance.mensaje))? {
             plan::Resultado::Plan { cerebro, .. } => eprintln!("plan de {cerebro}"),

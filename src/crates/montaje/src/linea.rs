@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::Error;
-use crate::entrada::{ClipAnalisis, Palabra, Ritmo, Subtitulo, Trabajo};
+use crate::entrada::{ClipAnalisis, Palabra, Ritmo, Subtitulo, Toma, Trabajo};
 
 /// Air before each piece of speech.
 pub const ACOLCHADO_INI: f64 = 0.08;
@@ -350,6 +350,37 @@ pub fn trozos_de_toma(
     trozos.into_iter().map(|(a, b)| (a.max(0.0), b)).collect()
 }
 
+/// The source intervals a take of words shows of its clip: all of it but
+/// what was struck out for a whole one, the speech alone otherwise.
+pub fn trozos_de(toma: &Toma, clip: &ClipAnalisis, ritmo: Ritmo) -> Vec<(f64, f64)> {
+    let palabras = clip.transcripcion.as_ref().map_or(&[][..], |t| t.palabras.as_slice());
+    if toma.entera {
+        return trozos_enteros(palabras, &toma.quitar, clip.duracion);
+    }
+    let (desde, hasta) = (toma.desde.unwrap_or(0), toma.hasta.unwrap_or(0));
+    trozos_de_toma(palabras, desde, hasta, &toma.quitar, Corte::de(clip, ritmo))
+        .into_iter()
+        .map(|(a, b)| (a, b.min(clip.duracion)))
+        .collect()
+}
+
+/// A clip of `duracion` seconds without the words `quitar` names.
+fn trozos_enteros(palabras: &[Palabra], quitar: &[[usize; 2]], duracion: f64) -> Vec<(f64, f64)> {
+    let mut quitar = quitar.to_vec();
+    quitar.sort_unstable();
+    let mut trozos = Vec::new();
+    let mut ini = 0.0;
+    for [a, b] in quitar {
+        if let (Some(primera), Some(ultima)) = (palabras.get(a), palabras.get(b)) {
+            trozos.push((ini, primera.ini));
+            ini = ultima.fin.max(ini);
+        }
+    }
+    trozos.push((ini, duracion));
+    trozos.retain(|(a, b)| b > a);
+    trozos
+}
+
 /// A pile group's key, or None when the value says "no pile" (false, 0,
 /// empty), as Python's truthiness does.
 fn grupo(valor: Option<&serde_json::Value>) -> Option<String> {
@@ -592,10 +623,7 @@ pub fn construir_linea(trabajo: &Trabajo) -> Result<Linea, Error> {
             continue;
         }
         let c = clip(&toma.clip)?;
-        let (desde, hasta) = (toma.desde.unwrap_or(0), toma.hasta.unwrap_or(0));
-        let corte = Corte::de(c, trabajo.ritmo);
-        for (a, b) in trozos_de_toma(palabras_de(&toma.clip)?, desde, hasta, &toma.quitar, corte) {
-            let b = b.min(c.duracion);
+        for (a, b) in trozos_de(toma, c, trabajo.ritmo) {
             trozos.push(Trozo {
                 clip: toma.clip.clone(),
                 ruta: ruta(&toma.clip)?,

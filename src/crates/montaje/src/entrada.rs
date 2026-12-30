@@ -40,6 +40,9 @@ pub struct Toma {
     pub desde: Option<usize>,
     /// Last word kept.
     pub hasta: Option<usize>,
+    /// The clip is shown whole, from its first frame to its last, pauses
+    /// and all: only what `quitar` names is cut out of it.
+    pub entera: bool,
     /// Inclusive word ranges cut out of the take.
     pub quitar: Vec<[usize; 2]>,
     /// Shot start in the source, in seconds.
@@ -60,6 +63,13 @@ impl Toma {
     /// A take without words, cut by seconds.
     pub fn es_plano(&self) -> bool {
         self.desde_seg.is_some() && self.desde.is_none()
+    }
+}
+
+impl Plan {
+    /// A plan that only captions: its videos go whole.
+    pub fn entero(&self) -> bool {
+        self.tomas.iter().any(|toma| toma.entera)
     }
 }
 
@@ -370,6 +380,15 @@ pub enum Ritmo {
 }
 
 impl Trabajo {
+    /// The frame rate of the video a captioning plan shows whole, which its
+    /// montage keeps; None for any other plan.
+    pub fn cadencia(&self) -> Option<u32> {
+        let toma = self.plan.tomas.first().filter(|_| self.plan.entero())?;
+        let video = self.inventario.videos.iter().find(|v| v.id == toma.clip)?;
+        let fps = video.fps.round();
+        (1.0..=120.0).contains(&fps).then_some(fps as u32)
+    }
+
     /// Whether the AI wrote caption `s` in place of the captions document:
     /// the material has one, and the AI said so or the line is in none of
     /// its lines (case, punctuation and spacing aside). With no document

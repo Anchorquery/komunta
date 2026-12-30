@@ -37,7 +37,9 @@ pub(crate) fn planificar(
     let carpeta = datos.trabajos().join(&pedido.id);
     analizado(&carpeta)?;
     anotar(&carpeta, pedido).map_err(|e| e.to_string())?;
-    let reglas = pedido.reglas();
+    let integro = pedido.receta.integro;
+    // Its only question has rules of its own.
+    let reglas = if integro { pedido.peticion.clone() } else { pedido.reglas() };
     let encargo = Encargo {
         trabajo: &carpeta,
         plantilla: &pedido.receta.id,
@@ -50,7 +52,13 @@ pub(crate) fn planificar(
         },
         imagenes_aparte: true,
     };
-    match plan::preparar(&encargo, &mut avisar) {
+    let hecho = if integro {
+        plan::subtitular(&encargo, &pedido.receta, &mut avisar)
+    } else {
+        plan::preparar(&encargo, &mut avisar)
+    };
+    match hecho {
+        Ok(Resultado::Plan { .. }) if integro => Ok(carpeta),
         Ok(Resultado::Plan { cerebro, .. }) => {
             log::info!("montaje: planned by {cerebro}");
             match plan::ilustrar(&encargo, &pedido.receta_final(&carpeta), &mut avisar) {

@@ -58,10 +58,13 @@ pub(crate) fn colocar(
 }
 
 /// `encargo`'s plan laid out for the project in `proyecto`, its captions
-/// off the faces.
+/// off the faces; those of a video only captioned stay all in one place, at
+/// the bottom, as captions do.
 pub(crate) fn preparar(dirs: &AppDirs, encargo: &Encargo, proyecto: &Path, parada: &Parada) -> Result<Project, String> {
     let mut nuevo = encargo.preparar(proyecto).map_err(|error| error.to_string())?;
-    acomodar(dirs, &encargo.trabajo, &mut nuevo, parada);
+    if !encargo.receta.integro {
+        acomodar(dirs, &encargo.trabajo, &mut nuevo, parada);
+    }
     Ok(nuevo)
 }
 

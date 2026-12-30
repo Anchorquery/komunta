@@ -121,19 +121,12 @@ impl Guion {
                                 coletilla: p.coletilla,
                             })
                             .collect();
-                        let duracion =
-                            linea::trozos_de_toma(
-                                &t.palabras,
-                                desde,
-                                hasta,
-                                &toma.quitar,
-                                analizado
-                                    .map(|c| linea::Corte::de(c, trabajo.ritmo))
-                                    .unwrap_or_default(),
-                            )
-                                .iter()
-                                .map(|(a, b)| b - a)
-                                .sum();
+                        let duracion = analizado
+                            .map(|c| linea::trozos_de(toma, c, trabajo.ritmo))
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|(a, b)| b - a)
+                            .sum();
                         let tipo = if toma.solo_audio {
                             Tipo::SoloAudio
                         } else {

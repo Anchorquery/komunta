@@ -49,7 +49,7 @@ pub const PEDIDO_EJEMPLO: &str = "\
 # Copia este archivo como pedido.txt en la carpeta del vídeo cuando hayas subido todo.
 # Komunta empieza cuando la carpeta lleva un minuto sin cambios.
 # Para repetir un vídeo (acabado o con error), vuelve a guardar su pedido.txt.
-plantilla: automatica     # automatica | mensaje_a_camara | voz_en_off | entrevista | resumen_acto
+plantilla: automatica     # automatica | mensaje_a_camara | voz_en_off | entrevista | resumen_acto | subtitular
 idioma: auto              # idioma en que se habla: es | eu | auto
 marca:                    # kit de marca (Ajustes › Montaje); opcional
 formatos: vertical        # vertical, 16x9, 1x1 (separados por comas; el primero manda)

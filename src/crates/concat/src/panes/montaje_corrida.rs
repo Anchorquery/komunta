@@ -70,7 +70,8 @@ impl Corrida {
         let trabajo =
             montaje_plan::planificar(&self.datos, claves.clone(), pedido, &self.ia, &self.parada, horizontal, avisar)?;
         let encargo = self.encargo(pedido, trabajo);
-        if self.ia.repasa() {
+        // A video only captioned has no choice of the AI's to look at.
+        if self.ia.repasa() && !encargo.receta.integro {
             montaje_mirada::mirar(&self.dirs, &self.datos, claves, &encargo, &self.ia, &self.parada, avisar);
             self.seguir()?;
         }
@@ -90,6 +91,10 @@ impl Corrida {
         self.seguir()?;
         montaje_analisis::analizar(&self.dirs, &self.ia, &trabajo, &self.parada, avisar)?;
         self.seguir()?;
+        // Nothing is chosen by what is seen in a video only captioned.
+        if pedido.receta.integro {
+            return Ok(());
+        }
         let parada = self.parada.bandera();
         montaje_descripcion::describir(&self.datos, &self.env_viejo, &self.ia, &trabajo.carpeta, parada, avisar);
         self.seguir()

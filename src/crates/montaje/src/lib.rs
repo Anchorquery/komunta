@@ -37,6 +37,7 @@ pub mod receta;
 pub mod reparto;
 pub mod revision;
 pub mod sondeo;
+pub mod subtitulado;
 pub mod versiones;
 
 use std::path::{Path, PathBuf};
@@ -103,7 +104,8 @@ pub fn montar(
 ) -> Result<(Project, DocumentSettings), Error> {
     let horizontal = opciones.formatos.first().is_some_and(Formato::horizontal);
     let (trabajo, linea) = linea_final(Trabajo::leer(carpeta)?, receta, horizontal)?;
-    let project = construir_proyecto(&trabajo, &linea, opciones)?;
+    let fps = trabajo.cadencia().unwrap_or(opciones.fps);
+    let project = construir_proyecto(&trabajo, &linea, &Opciones { fps, ..opciones.clone() })?;
     let video = &project.active().video;
     let settings = DocumentSettings {
         name: nombre.to_owned(),

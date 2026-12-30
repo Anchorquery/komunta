@@ -17,6 +17,7 @@ use super::cadena::Cadena;
 use super::cerebro::{Fallo, Material};
 use super::{Encargo, Voz, aviso, hojas, leer_json, pedido};
 use crate::avance::Avance;
+use crate::entrada::Trabajo;
 
 /// What the check says of the job's plan: its score (lower is better,
 /// zero is nothing to fix) and the message asking to fix it.
@@ -43,13 +44,17 @@ pub struct Repaso {
 /// Asks for the job's plan to be fixed where `revisar` finds fault, when
 /// it finds any; keeps the answer as a new version only when it scores
 /// better, and the plan as it was otherwise. None when there was nothing
-/// to fix or no planner to ask (`ia.modo` manual).
+/// to fix or no planner to ask (`ia.modo` manual), and for a video that is
+/// only captioned: a planner would cut it.
 pub fn repasar(
     encargo: &Encargo,
     revisar: &dyn Fn(&Path) -> Option<Nota>,
     mut avisar: impl FnMut(Avance),
 ) -> Result<Option<Repaso>, Fallo> {
     let trabajo = encargo.trabajo;
+    if Trabajo::leer(trabajo).is_ok_and(|t| t.plan.entero()) {
+        return Ok(None);
+    }
     let Some(antes) = revisar(trabajo).filter(|n| n.puntos > 0.0) else {
         return Ok(None);
     };

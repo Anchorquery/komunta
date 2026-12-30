@@ -21,6 +21,7 @@ pub mod openai;
 pub mod pedido;
 pub mod proceso;
 pub mod repaso;
+pub mod subtitular;
 pub mod validar;
 pub mod voz;
 
@@ -34,6 +35,7 @@ use serde_json::{Map, Value, json};
 pub use cadena::{Cadena, Entorno};
 pub use cerebro::{Fallo, Material};
 pub use repaso::{Nota, Repaso, repasar};
+pub use subtitular::subtitular;
 
 pub use voz::Voz;
 

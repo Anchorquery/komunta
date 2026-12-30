@@ -147,6 +147,19 @@ impl Cadena {
         })
     }
 
+    /// Asks each planner in turn where the sentences of a document go over
+    /// the voice, and reads its answer with `leer`.
+    pub(super) fn subtitulos<T>(
+        &mut self,
+        trabajo: &Path,
+        pedido: &str,
+        leer: &dyn Fn(&Value) -> Result<T, Vec<String>>,
+    ) -> Result<T, Fallo> {
+        let pregunta =
+            Pregunta { trabajo, pedido, hojas: &[], etiqueta: "subtitulos_", que: "una colocación de subtítulos válida" };
+        self.intentar(&|conector| preguntar(conector, &pregunta, &|respuesta| leer(&respuesta)))
+    }
+
     /// Asks each planner in turn to look at the montage in `hojas`, and
     /// reads its answer with `leer`.
     pub(super) fn mirada<T>(

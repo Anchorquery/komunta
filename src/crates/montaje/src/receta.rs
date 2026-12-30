@@ -108,6 +108,9 @@ pub struct Receta {
     pub gigante: bool,
     /// How shots of another shape fill the frame.
     pub encuadre: Encuadre,
+    /// The videos go whole, one after another, and only captions are added:
+    /// nothing is chosen, cut or covered ([`crate::plan::subtitular`]).
+    pub integro: bool,
 }
 
 impl Default for Receta {
@@ -131,6 +134,7 @@ impl Default for Receta {
             ritmo: Ritmo::Natural,
             gigante: false,
             encuadre: Encuadre::FondoBorroso,
+            integro: false,
         }
     }
 }
@@ -150,14 +154,15 @@ pub fn automatica() -> Receta {
 }
 
 /// The rules for an automatic request: every recipe, by id, with its
-/// rules, and the order to pick one and say which in "plantilla".
+/// rules, and the order to pick one and say which in "plantilla". Not the
+/// ones that only caption: that is asked for, never guessed.
 pub fn reglas_eleccion(candidatas: &[Receta]) -> String {
     let mut reglas = vec![
         "## Tipo de vídeo: elígelo tú".to_owned(),
         "Mira el material (qué se dice, cuántas personas hablan, si hay música o acto, si hay guion) y elige          UNA de estas recetas, la que mejor encaje. Escribe su id exacto en \"plantilla\" y sigue solo sus reglas."
             .to_owned(),
     ];
-    for receta in candidatas.iter().filter(|r| r.id != AUTOMATICA) {
+    for receta in candidatas.iter().filter(|r| r.id != AUTOMATICA && !r.integro) {
         reglas.push(format!(
             "
 ### id \"{}\": {} — {}
@@ -180,7 +185,7 @@ pub fn elegida<'a>(candidatas: &'a [Receta], plantilla: &str) -> Option<&'a Rece
     let plantilla = plantilla.trim();
     candidatas
         .iter()
-        .find(|r| r.id != AUTOMATICA && r.id == plantilla)
+        .find(|r| r.id != AUTOMATICA && !r.integro && r.id == plantilla)
 }
 
 impl Receta {
@@ -261,7 +266,8 @@ impl Receta {
     }
 }
 
-/// The four templates the engine started with, as recipes.
+/// The four templates the engine started with, as recipes, and the one that
+/// only captions.
 pub fn de_serie() -> Vec<Receta> {
     vec![
         Receta {
@@ -310,6 +316,16 @@ pub fn de_serie() -> Vec<Receta> {
             volumen_musica: 0.75,
             recursos: 1.0,
             plano: [1.5, 3.0],
+            ..Receta::default()
+        },
+        Receta {
+            id: "subtitular".to_owned(),
+            nombre: "Subtitular (vídeo entero)".to_owned(),
+            descripcion: "El vídeo tal cual, sin cortes ni imágenes encima; solo se le ponen los subtítulos: los del documento, aunque sea una traducción, o los de la voz.".to_owned(),
+            formato: "16x9".to_owned(),
+            musica: ModoMusica::Ninguna,
+            recursos: 0.0,
+            integro: true,
             ..Receta::default()
         },
     ]
@@ -362,6 +378,15 @@ pub fn aplicar(trabajo: &mut Trabajo, receta: &Receta, max_letras: usize) {
         ModoSubtitulos::Voz => {
             let voz = subtitulos_de_la_voz(trabajo, max_letras);
             trabajo.plan.subtitulos.extend(voz);
+        }
+        // No document to take them from.
+        ModoSubtitulos::Documento if trabajo.plan.entero() && trabajo.plan.subtitulos.is_empty() => {
+            trabajo.plan.subtitulos = subtitulos_de_la_voz(trabajo, max_letras);
+        }
+        // The plan has each sentence of the document whole: two lines at most.
+        ModoSubtitulos::Documento if trabajo.plan.entero() => {
+            let enteros = std::mem::take(&mut trabajo.plan.subtitulos);
+            trabajo.plan.subtitulos = crate::subtitulado::partir(enteros, max_letras * 2);
         }
         _ => {}
     }
@@ -661,13 +686,14 @@ mod tests {
     fn automatic_lists_every_recipe_and_reads_back_the_choice() {
         let recetas: Vec<Receta> = std::iter::once(automatica()).chain(de_serie()).collect();
         let reglas = reglas_eleccion(&recetas);
-        for receta in de_serie() {
+        for receta in de_serie().into_iter().filter(|r| !r.integro) {
             assert!(
                 reglas.contains(&format!("id \"{}\"", receta.id)),
                 "{reglas}"
             );
         }
-        assert!(!reglas.contains(AUTOMATICA));
+        assert!(!reglas.contains(AUTOMATICA) && !reglas.contains("subtitular"));
+        assert_eq!(elegida(&recetas, "subtitular"), None);
         let primera = &de_serie()[0];
         assert_eq!(
             elegida(&recetas, &format!(" {} ", primera.id)),

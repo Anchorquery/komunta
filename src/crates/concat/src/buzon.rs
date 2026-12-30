@@ -196,10 +196,12 @@ impl Vigilante {
             log::warn!("buzon: {nombre}: the recipe's frame is not the one asked for");
         }
         self.fase(carpeta, "montando", Map::new());
-        let encargo_trabajo = encargo.trabajo.clone();
+        let (encargo_trabajo, integro) = (encargo.trabajo.clone(), encargo.receta.integro);
         encargo
             .crear(&proyecto, nombre, |nuevo| {
-                montaje_textos::acomodar(&self.dirs, &encargo_trabajo, nuevo, &corrida.parada);
+                if !integro {
+                    montaje_textos::acomodar(&self.dirs, &encargo_trabajo, nuevo, &corrida.parada);
+                }
             })
             .map_err(|error| error.to_string())?;
         self.fase(carpeta, "exportando", campos([("proyecto", json!(proyecto))]));
