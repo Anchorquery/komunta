@@ -9,5 +9,5 @@ Sobre la 0.2.20. Mejoras en «Subtitular (vídeo entero)».
 - **Dos líneas como mucho.** Los subtítulos más largos ocupaban tres con la letra Montserrat, y hasta cuatro en vertical y en 1:1: ahora se parten a la medida del formato más estrecho que se pida. En vertical, alguno con palabras muy largas aún puede ocupar tres.
 - **La plantilla de marca ya no tiñe el vídeo.** Le ponía encima, de principio a fin, el destello cálido de los montajes. La tarjeta de cierre y la de apertura siguen saliendo.
 - **«Frases clave» ya no deja el vídeo sin subtítulos.** Aquí nadie elige frases, así que se subtitula todo.
-- **El asistente solo enseña lo que sirve.** «Ritmo» y «Palabra grande» no hacen nada en un vídeo sin cortes y ya no aparecen.
+- **El asistente solo enseña lo que sirve.** «Ritmo» y «Énfasis» no hacen nada en un vídeo sin cortes y ya no aparecen.
 - **Al rehacer un montaje se recuerda cómo se pidieron los subtítulos.** El asistente volvía siempre a «según el tipo». Vale para todos los tipos.
